@@ -710,8 +710,9 @@ export function deleteTab(id: string): void {
 
 export function reorderTabs(tabIds: string[]): void {
   const tabs = getCollection('tabs')
+  const byId = new Map(tabs.map(tab => [tab.id, tab]))
   tabIds.forEach((id, order) => {
-    const t = tabs.find((t) => t.id === id)
+    const t = byId.get(id)
     if (t) t.order = order
   })
   setCollection('tabs', tabs)

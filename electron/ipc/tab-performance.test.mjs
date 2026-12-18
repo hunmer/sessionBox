@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 
 // 保留实际的 IPC、配置查询与视图逻辑，在 Electron 边界统计读盘和消息次数。
-function createHarness() {
+function createHarness({ removeTab = () => {} } = {}) {
   const data = {
     tabs: [], pages: [{ id: 'page', containerId: 'c', groupId: 'g', url: 'https://home.test' }],
     containers: [{ id: 'c' }], groups: [{ id: 'g', proxyId: 'group' }],
@@ -25,7 +25,7 @@ function createHarness() {
   const mocks = {
     'electron-store': Store,
     electron: { ipcMain: { on() {}, handle: (name, fn) => { handlers[name] = fn } } },
-    './extensions': { getExtensionsForContainer: () => ({ selectTab() {} }) },
+    './extensions': { getExtensionsForContainer: () => ({ selectTab() {}, removeTab }) },
     './plugin-event-bus': { broadcastToRenderer() {}, pluginEventBus: { emit() {} } },
   }
   function load(file) {
@@ -40,6 +40,10 @@ function createHarness() {
   const store = load('../services/store.ts')
   Object.assign(mocks, { '../services/store': store, './store': store, '../store': store })
   mocks['./webview/proxy'] = load('../services/webview/proxy.ts')
+  mocks['../extensions'] = mocks['./extensions']
+  mocks['../plugin-event-bus'] = mocks['./plugin-event-bus']
+  mocks['./webview/freeze'] = load('../services/webview/freeze.ts')
+  mocks['./webview/sniffer'] = load('../services/webview/sniffer.ts')
   const views = load('../services/webview/tab-view.ts')
   mocks['./webview/tab-view'] = views
   mocks['../services/webview-manager'] = load('../services/webview-manager.ts')
@@ -47,10 +51,14 @@ function createHarness() {
   load('./tab.ts').registerTabIpcHandlers()
   manager.setMainWindow(win)
   reads = 0
-  function addView(id) {
-    const view = new views.WebviewTabView(id, { isDestroyed: () => false }, win)
+  function addView(id, overrides = {}) {
+    const view = new views.WebviewTabView(id, {
+      isDestroyed: () => false, getURL: () => 'https://example.test',
+      isCurrentlyAudible: () => false, isBeingCaptured: () => false, isLoading: () => false,
+      isDevToolsOpened: () => false, debugger: { isAttached: () => false }, ...overrides,
+    }, win)
     view.setVisible(false)
-    manager.views.set(id, { view, pageId: 'page', containerId: 'c', tabId: id })
+    manager.views.set(id, { view, pageId: 'page', containerId: 'c', tabId: id, lastActiveAt: 0 })
   }
   return { manager, data, messages, addView, views, reads: () => reads, restore: handlers['tab:restore-all'] }
 }
@@ -144,4 +152,102 @@ test('原生视图在分屏遮挡、恢复、切换时保留正确的可见性',
   manager.switchView('c')
   manager.updateBounds(rect)
   assert.deepEqual(calls, [['a', false], ['a', 0], ['c', 400], ['c', true], ['b', false], ['b', 0]])
+})
+
+test('分屏、音频、捕获、加载与调试中的网页不冻结，离开分屏后重新计时', () => {
+  const { manager, addView } = createHarness()
+  for (const id of ['a', 'b', 'idle']) addView(id)
+  for (const name of ['isCurrentlyAudible', 'isBeingCaptured', 'isLoading', 'isDevToolsOpened']) {
+    addView(name, { [name]: () => true })
+  }
+  addView('debugger', { debugger: { isAttached: () => true } })
+  const rect = { x: 0, y: 0, width: 400, height: 300 }
+  manager.updateMultiBounds([{ tabId: 'a', rect }, { tabId: 'b', rect }])
+  manager.setOverlayVisible(false)
+  manager.views.get('b').lastActiveAt = 0
+  manager.setFreezeMinutes(1)
+  try {
+    manager.checkFreeze()
+    assert.deepEqual([...manager.frozenTabUrls.keys()], ['idle'])
+    manager.switchView('a')
+    manager.updateBounds(rect)
+    manager.checkFreeze()
+    assert.ok(manager.views.has('b'))
+  } finally { manager.setFreezeMinutes(0) }
+})
+
+test('同批过期的后台页分批释放，重新激活的网页保留，禁用后取消调度', () => {
+  const { manager, addView } = createHarness()
+  for (let i = 0; i < 20; i++) addView(String(i))
+  manager.checkFreeze()
+  assert.equal(manager.views.size, 20)
+  manager.setFreezeMinutes(1)
+  try {
+    manager.checkFreeze()
+    assert.equal(manager.frozenTabUrls.size, 4)
+    manager.switchView('5')
+    manager.checkFreeze()
+    assert.equal(manager.frozenTabUrls.size, 8)
+    assert.ok(manager.views.has('5'))
+  } finally { manager.setFreezeMinutes(0) }
+  assert.equal(manager.freezeTimer, null)
+})
+
+test('冻结清理导航和最后一个会话监听，恢复时保留独立容器', () => {
+  const { manager, addView } = createHarness()
+  const listeners = []
+  const session = { webRequest: { onCompleted: fn => listeners.push(fn) } }
+  for (const id of ['a', 'b']) {
+    addView(id, { session })
+    manager.toggleSniffer(id, true)
+  }
+  manager.toggleSniffer('a', false)
+  assert.equal(listeners.length, 1)
+  manager.destroyView('a')
+  manager.views.get('b').pageId = ''
+  manager.navigationRequests.set('b', 1)
+  manager.setFreezeMinutes(1)
+  try {
+    manager.checkFreeze()
+    assert.equal(listeners.at(-1), null)
+    assert.equal(manager.navigationRequests.size, 0)
+    assert.equal(manager.freezeTimer, null)
+    let restored
+    manager.createView = (...args) => { restored = args }
+    manager.ensureWebContentsForTab('b')
+    assert.equal(restored[3], 'c')
+  } finally { manager.setFreezeMinutes(0) }
+})
+
+test('关闭待加载标签立即释放等待者，销毁窗口清空所有挂起状态', async () => {
+  const { manager } = createHarness()
+  manager.registerPendingView('pending', '', 'c', 'https://example.test')
+  manager.frozenTabUrls.set('frozen', {})
+  manager.tabProxyOverride.set('frozen', 'override')
+  manager.navigationRequests.set('pending', 1)
+  manager.activeTabId = 'pending'
+  const pending = manager.waitForWebContents('pending', 80).catch(e => e.message)
+  manager.destroyView('pending')
+  const waiters = manager.webContentsWaiters.size
+  manager.registerPendingView('pending2', '', 'c', 'https://example.test')
+  manager.destroyAll()
+  assert.equal(waiters, 0)
+  assert.match(await pending, /closed/)
+  assert.equal(manager.activeTabId, null)
+  for (const state of ['pendingViews', 'frozenTabUrls', 'tabProxyOverride', 'navigationRequests']) {
+    assert.equal(manager[state].size, 0, state)
+  }
+})
+
+test('扩展移除失败时关闭、冻结仍会销毁网页', () => {
+  const { manager, addView, messages } = createHarness({ removeTab: () => { throw new Error('detached') } })
+  addView('closed')
+  addView('frozen')
+  manager.destroyView('closed')
+  manager.setFreezeMinutes(1)
+  try {
+    manager.checkFreeze()
+    assert.deepEqual(messages.filter(([channel]) => channel === 'on:tab-webview:destroy')
+      .map(([, { tabId }]) => tabId), ['closed', 'frozen'])
+  } finally { manager.setFreezeMinutes(0) }
 })

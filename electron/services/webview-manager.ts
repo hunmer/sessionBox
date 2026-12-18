@@ -18,7 +18,7 @@ import {
   detectProxyInfo as doDetectProxyInfo
 } from './webview/proxy'
 import { setupEventForwarding } from './webview/events'
-import { freezeView } from './webview/freeze'
+import { disposeView, freezeView } from './webview/freeze'
 import { startSniffing, cleanupSessionSniffer } from './webview/sniffer'
 import {
   getZoomLevel as doGetZoomLevel,
@@ -34,6 +34,9 @@ export { BLOCKED_SCHEMES }
 
 // 为渲染层边缘缩放把手让出命中区域，避免被 WebContentsView 覆盖。
 const WINDOW_RESIZE_GUTTER = 6
+const FREEZE_BATCH_SIZE = 4
+const FREEZE_BATCH_DELAY_MS = 200
+const BUSY_RECHECK_MS = 30_000
 
 class WebviewManager {
   private sessionProxyEnabled = new Map<string, boolean>()
@@ -44,7 +47,7 @@ class WebviewManager {
   private visibleTabIds = new Set<string>()
   private overlayVisible = true
   private multiBoundsActive = false
-  private freezeTimer: ReturnType<typeof setInterval> | null = null
+  private freezeTimer: ReturnType<typeof setTimeout> | null = null
   private frozenTabUrls = new Map<string, FrozenTabInfo>()
   private pendingViews = new Map<string, PendingViewInfo>()
   private requestedWebviews = new Map<string, PendingViewInfo>()
@@ -61,7 +64,7 @@ class WebviewManager {
   private _freezeMinutes = 0
   private aria2Enabled = false
   private snifferEnabled = new Map<string, boolean>()
-  private sessionSnifferInstalled = new Set<string>()
+  private sessionSnifferInstalled = new Map<string, Electron.Session>()
   private tabImplementation: TabImplementation = 'webview'
 
   setMainWindow(win: BrowserWindow): void {
@@ -264,7 +267,7 @@ class WebviewManager {
       const entry = this.views.get(tabId)
       if (!entry || entry.view.webContents !== guest) return
 
-      this.views.delete(tabId)
+      this.detachView(entry)
       this.requestWebview(tabId, {
         ...request,
         url: recoveryUrl,
@@ -363,6 +366,7 @@ class WebviewManager {
       lastNonAuthUrl: lastNonAuthUrl || (isGoogleAuth ? undefined : url)
     }
     this.views.set(tabId, entry)
+    this.startFreezeTimer()
     pluginEventBus.emit('tab:created', { tabId, pageId, url })
 
     // 设置事件转发（will-download 在 session 级去重注册，见 events.ts）
@@ -469,11 +473,8 @@ class WebviewManager {
     if (this.frozenTabUrls.has(tabId)) {
       const frozen = this.frozenTabUrls.get(tabId)!
       this.frozenTabUrls.delete(tabId)
-      this.createView(tabId, frozen.pageId, frozen.url)
-      if (frozen.snifferEnabled) {
-        this.snifferEnabled.set(tabId, true)
-        this.startSniffingInternal(tabId)
-      }
+      if (frozen.snifferEnabled) this.snifferEnabled.set(tabId, true)
+      this.createView(tabId, frozen.pageId, frozen.url, frozen.containerId, frozen.lastNonAuthUrl)
       broadcastToRenderer('on:tab:frozen', tabId, false)
       pluginEventBus.emit('tab:unfrozen', { tabId })
       this.mainWindow?.webContents.send('on:tab:frozen', tabId, false)
@@ -490,6 +491,23 @@ class WebviewManager {
     return null
   }
 
+  private cancelWebContentsWaiters(tabId: string): void {
+    const waiters = this.webContentsWaiters.get(tabId)
+    if (!waiters) return
+    this.webContentsWaiters.delete(tabId)
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new Error(`Tab ${tabId} closed before WebContents became ready`))
+    }
+  }
+
+  private detachView(entry: ViewEntry): void {
+    this.views.delete(entry.tabId)
+    this.navigationRequests.delete(entry.tabId)
+    cleanupSessionSniffer(entry.containerId, this.snifferEnabled, this.views, this.sessionSnifferInstalled)
+    if (!this.views.size) this.stopFreezeTimer()
+  }
+
   destroyView(tabId: string): void {
     pluginEventBus.emit('tab:closed', { tabId })
     this.pendingViews.delete(tabId)
@@ -500,36 +518,18 @@ class WebviewManager {
     this.tabProxyOverride.delete(tabId)
     this.visibleTabIds.delete(tabId)
     this.snifferEnabled.delete(tabId)
+    this.cancelWebContentsWaiters(tabId)
+    this.frozenTabUrls.delete(tabId)
+    if (this.activeTabId === tabId) this.activeTabId = null
 
     const entry = this.views.get(tabId)
     if (!entry) {
-      this.frozenTabUrls.delete(tabId)
+      this.navigationRequests.delete(tabId)
       return
     }
 
-    this.views.delete(tabId)
-    this.navigationRequests.delete(tabId)
-
-    try {
-      const extensions = getExtensionsForContainer(entry.containerId || null)
-      if (!entry.view.webContents.isDestroyed()) {
-        extensions.removeTab(entry.view.webContents)
-      }
-
-      const mainWindow = this.mainWindow
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        entry.view.destroy()
-      }
-
-      cleanupSessionSniffer(entry.containerId, this.snifferEnabled, this.views, this.sessionSnifferInstalled)
-    } catch {
-      // 关闭过程中忽略 Electron 已销毁异常。
-    }
-
-    if (this.activeTabId === tabId) {
-      this.activeTabId = null
-    }
-
+    this.detachView(entry)
+    disposeView(entry)
     sendProxyInfo(this.mainWindow, tabId, null)
   }
 
@@ -539,6 +539,8 @@ class WebviewManager {
       if (next.has(id)) continue
       const entry = this.views.get(id)
       if (!entry) continue
+      entry.lastActiveAt = Date.now()
+      this.startFreezeTimer()
       entry.view.setVisible(false)
       entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
     }
@@ -630,13 +632,23 @@ class WebviewManager {
   }
 
   destroyAll(): void {
+    this.stopFreezeTimer()
     const tabIds = [...this.views.keys()]
     for (const tabId of tabIds) {
       this.destroyView(tabId)
     }
     for (const tabId of this.requestedWebviews.keys()) {
-      this.mainWindow?.webContents.send('on:tab-webview:destroy', { tabId })
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send('on:tab-webview:destroy', { tabId })
+      }
     }
+    for (const id of this.webContentsWaiters.keys()) this.cancelWebContentsWaiters(id)
+    this.activeTabId = null
+    this.pendingViews.clear()
+    this.frozenTabUrls.clear()
+    this.navigationRequests.clear()
+    this.tabProxyOverride.clear()
+    this.snifferEnabled.clear()
     this.requestedWebviews.clear()
     this.visibleTabIds.clear()
     this.multiBoundsActive = false
@@ -657,6 +669,7 @@ class WebviewManager {
   ): Promise<void> {
     const { tabId, containerId } = entry
     const webContents = entry.view.webContents
+    if (this.views.get(tabId) !== entry || webContents.isDestroyed()) return
     const requestId = this.nextNavigationRequest(tabId)
     const details = {
       tabId,
@@ -671,7 +684,7 @@ class WebviewManager {
       console.info('[WebviewManager] waiting for extension session initialization', details)
       await ensureExtensionsLoadedForContainer(containerId || null)
 
-      if (webContents.isDestroyed() || this.navigationRequests.get(tabId) !== requestId) {
+      if (this.views.get(tabId) !== entry || webContents.isDestroyed() || this.navigationRequests.get(tabId) !== requestId) {
         console.info('[WebviewManager] navigation skipped after extension session initialization', details)
         return
       }
@@ -805,39 +818,59 @@ class WebviewManager {
   setFreezeMinutes(minutes: number): void {
     this._freezeMinutes = minutes
     this.stopFreezeTimer()
-    if (minutes > 0) this.startFreezeTimer()
+    if (minutes > 0) this.startFreezeTimer(0)
   }
 
-  private startFreezeTimer(): void {
-    if (this.freezeTimer) return
-    this.freezeTimer = setInterval(() => this.checkFreeze(), 30_000)
+  private startFreezeTimer(delay = this._freezeMinutes * 60_000): void {
+    if (this.freezeTimer || this._freezeMinutes <= 0 || !this.views.size || !Number.isFinite(delay)) return
+    this.freezeTimer = setTimeout(() => this.checkFreeze(), Math.min(delay, 2_147_483_647))
   }
 
   private stopFreezeTimer(): void {
     if (this.freezeTimer) {
-      clearInterval(this.freezeTimer)
+      clearTimeout(this.freezeTimer)
       this.freezeTimer = null
     }
   }
 
   private checkFreeze(): void {
+    this.stopFreezeTimer()
     if (!this._freezeMinutes || !this.mainWindow || this.mainWindow.isDestroyed()) return
 
     const threshold = this._freezeMinutes * 60_000
     const now = Date.now()
+    let delay = Infinity
+    let released = 0
 
     for (const [tabId, entry] of this.views) {
-      if (tabId === this.activeTabId) continue
-      if (now - entry.lastActiveAt < threshold) continue
-
-      const url = entry.view.webContents.getURL()
+      if (tabId === this.activeTabId || this.visibleTabIds.has(tabId)) continue
+      const remaining = entry.lastActiveAt + threshold - now
+      if (remaining > 0) {
+        delay = Math.min(delay, remaining)
+        continue
+      }
+      const wc = entry.view.webContents
+      if (wc.isDestroyed()) continue
+      const url = wc.getURL()
+      if (!url || wc.isCurrentlyAudible() || wc.isBeingCaptured() || wc.isLoading() ||
+          wc.isDevToolsOpened() || wc.debugger.isAttached()) {
+        delay = Math.min(delay, BUSY_RECHECK_MS)
+        continue
+      }
       if (url.startsWith('sessionbox://')) continue
 
-      const frozenInfo = freezeView(entry, this.mainWindow, this.snifferEnabled.get(tabId) ?? false)
-      this.frozenTabUrls.set(tabId, frozenInfo)
-      this.views.delete(tabId)
+      // 先解除绑定，避免主动销毁被 guest 的崩溃恢复逻辑重新拉起。
+      this.detachView(entry)
+      const sniffing = this.snifferEnabled.get(tabId) ?? false
       this.snifferEnabled.delete(tabId)
+      const frozenInfo = freezeView(entry, this.mainWindow, sniffing)
+      this.frozenTabUrls.set(tabId, frozenInfo)
+      if (++released >= FREEZE_BATCH_SIZE) {
+        delay = FREEZE_BATCH_DELAY_MS
+        break
+      }
     }
+    this.startFreezeTimer(delay)
   }
 
   isFrozen(tabId: string): boolean {
@@ -856,9 +889,13 @@ class WebviewManager {
   // ====== 嗅探 ======
 
   toggleSniffer(tabId: string, enabled: boolean): void {
-    this.snifferEnabled.set(tabId, enabled)
     if (enabled) {
+      this.snifferEnabled.set(tabId, true)
       this.startSniffingInternal(tabId)
+    } else {
+      this.snifferEnabled.delete(tabId)
+      const entry = this.views.get(tabId)
+      if (entry) cleanupSessionSniffer(entry.containerId, this.snifferEnabled, this.views, this.sessionSnifferInstalled)
     }
   }
 

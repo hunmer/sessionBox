@@ -64,6 +64,7 @@ function bindElement(tabId: string, element: unknown) {
         attachingTabIds.add(tabId)
         console.log('[WebviewHost] attaching guest', { tabId, webContentsId, attempt })
         void window.api.tab.attachWebview(tabId, webContentsId).then((attached) => {
+          if (elements.get(tabId) !== webview) return
           attachingTabIds.delete(tabId)
           if (attached) {
             attachedTabIds.add(tabId)
@@ -75,6 +76,7 @@ function bindElement(tabId: string, element: unknown) {
           }
           scheduleRetry(attempt + 1)
         }).catch((error) => {
+          if (elements.get(tabId) !== webview) return
           attachingTabIds.delete(tabId)
           console.error('[WebviewHost] attach guest failed', { tabId, webContentsId, error })
           scheduleRetry(attempt + 1)
@@ -89,8 +91,11 @@ function bindElement(tabId: string, element: unknown) {
   }
 
   const scheduleRetry = (attempt: number) => {
-    if (attempt > 100 || attachedTabIds.has(tabId)) return
-    const timer = setTimeout(() => attach(attempt), 50)
+    if (attempt > 100 || attachedTabIds.has(tabId) || attachRetryTimers.has(tabId)) return
+    const timer = setTimeout(() => {
+      attachRetryTimers.delete(tabId)
+      attach(attempt)
+    }, 50)
     attachRetryTimers.set(tabId, timer)
   }
 
@@ -136,6 +141,7 @@ onUnmounted(() => {
   for (const cleanup of cleanups) cleanup()
   for (const timer of attachRetryTimers.values()) clearTimeout(timer)
   attachRetryTimers.clear()
+  elements.clear()
 })
 </script>
 

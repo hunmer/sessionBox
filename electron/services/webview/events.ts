@@ -25,7 +25,7 @@ export function setupEventForwarding(
   const win = mainWindow
 
   const isWebUrl = (url: string) => url.startsWith('http://') || url.startsWith('https://') || url.startsWith('file:///')
-  const canSend = () => !win.isDestroyed()
+  const canSend = () => !win.isDestroyed() && views.get(tabId)?.view === view
   const isGoogleAuthUrl = (url: string) => {
     try {
       const hostname = new URL(url).hostname.toLowerCase()
@@ -199,6 +199,7 @@ export function setupEventForwarding(
 
       if (domain) {
         const saved = await cacheFaviconFromUrl(faviconUrl, domain)
+        if (!canSend()) return
         if (saved) {
           win.webContents.send('on:tab:favicon-updated', tabId, `site-icon://${domain}`)
           return

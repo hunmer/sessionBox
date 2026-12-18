@@ -6,12 +6,13 @@ export function startSniffing(
   mainWindow: BrowserWindow | null,
   snifferEnabled: Map<string, boolean>,
   views: Map<string, ViewEntry>,
-  sessionSnifferInstalled: Set<string>
+  sessionSnifferInstalled: Map<string, Electron.Session>
 ): void {
   if (entry.view.webContents.isDestroyed()) return
   if (!mainWindow || mainWindow.isDestroyed()) return
 
-  const sessionKey = entry.containerId || '__default__'
+  const { containerId } = entry
+  const sessionKey = containerId || '__default__'
 
   if (!sessionSnifferInstalled.has(sessionKey)) {
     const session = entry.view.webContents.session
@@ -47,14 +48,14 @@ export function startSniffing(
           if (!enabled) continue
           const e = views.get(tid)
           if (!e || e.view.webContents.isDestroyed()) continue
-          if (e.containerId !== entry.containerId) continue
+          if (e.containerId !== containerId) continue
           mainWindow.webContents.send('on:sniffer:resource', tid, resource)
         }
       }
     }
 
     session.webRequest.onCompleted(listener)
-    sessionSnifferInstalled.add(sessionKey)
+    sessionSnifferInstalled.set(sessionKey, session)
   }
 }
 
@@ -62,10 +63,11 @@ export function cleanupSessionSniffer(
   containerId: string,
   snifferEnabled: Map<string, boolean>,
   views: Map<string, ViewEntry>,
-  sessionSnifferInstalled: Set<string>
+  sessionSnifferInstalled: Map<string, Electron.Session>
 ): void {
   const sessionKey = containerId || '__default__'
-  if (!sessionSnifferInstalled.has(sessionKey)) return
+  const session = sessionSnifferInstalled.get(sessionKey)
+  if (!session) return
 
   for (const [tid, enabled] of snifferEnabled) {
     if (!enabled) continue
@@ -73,15 +75,10 @@ export function cleanupSessionSniffer(
     if (e && (e.containerId || '') === containerId) return
   }
 
-  for (const [, e] of views) {
-    if ((e.containerId || '') === containerId && !e.view.webContents.isDestroyed()) {
-      try {
-        e.view.webContents.session.webRequest.onCompleted(() => {})
-      } catch {
-        // 忽略
-      }
-      break
-    }
-  }
   sessionSnifferInstalled.delete(sessionKey)
+  try {
+    session.webRequest.onCompleted(null)
+  } catch {
+    // 窗口退出时会话可能已经销毁。
+  }
 }

@@ -35,6 +35,7 @@ export interface ViewEntry {
 
 export interface FrozenTabInfo {
   url: string
+  lastNonAuthUrl?: string
   pageId: string
   containerId: string
   snifferEnabled?: boolean

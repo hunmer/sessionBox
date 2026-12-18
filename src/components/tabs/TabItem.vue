@@ -164,8 +164,8 @@ let hoverTimer: ReturnType<typeof setTimeout> | null = null
 let closeTimer: ReturnType<typeof setTimeout> | null = null
 let dropActivateTimer: ReturnType<typeof setTimeout> | null = null
 
-// 模块级截图缓存，所有 TabItem 实例共享
-const screenshotCache = new Map<string, { url: string | null; timestamp: number }>()
+let expiryTimer: ReturnType<typeof setTimeout> | null = null
+let previewRequest = 0
 const CACHE_TTL = 30_000 // 30 秒
 
 const canPreview = computed(
@@ -182,6 +182,7 @@ function handleTriggerEnter() {
   if (closeTimer) { clearTimeout(closeTimer); closeTimer = null }
   if (!canPreview.value) return
   hoverTimer = setTimeout(() => {
+    if (!canPreview.value || document.hidden) return
     previewMounted.value = true
     previewOpen.value = true
     capturePreview()
@@ -201,23 +202,38 @@ function handleContentLeave() {
   closeTimer = setTimeout(() => { previewOpen.value = false }, 150)
 }
 
-async function capturePreview() {
-  const cached = screenshotCache.get(props.tab.id)
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    screenshotUrl.value = cached.url
-    return
-  }
+function releasePreview() {
+  previewRequest++
+  if (expiryTimer) clearTimeout(expiryTimer)
+  expiryTimer = null
+  screenshotUrl.value = null
+  screenshotLoading.value = false
+}
 
+async function capturePreview() {
+  if (expiryTimer || screenshotLoading.value) return
+  const request = ++previewRequest
   screenshotLoading.value = true
   try {
     const results = await api.tab.capture([props.tab.id])
-    const url = results[props.tab.id] ?? null
-    screenshotUrl.value = url
-    screenshotCache.set(props.tab.id, { url, timestamp: Date.now() })
+    if (request !== previewRequest) return
+    screenshotUrl.value = results[props.tab.id] ?? null
+    expiryTimer = setTimeout(() => {
+      if (!previewOpen.value) releasePreview()
+      else expiryTimer = null
+    }, CACHE_TTL)
   } finally {
-    screenshotLoading.value = false
+    if (request === previewRequest) screenshotLoading.value = false
   }
 }
+
+watch(previewOpen, open => {
+  if (!open && !expiryTimer) releasePreview()
+})
+watch([() => props.tab.url, isFrozen], () => {
+  previewOpen.value = false
+  releasePreview()
+})
 
 const isDropTarget = ref(false)
 
@@ -264,7 +280,10 @@ async function handleExternalDrop(event: DragEvent) {
   await tabStore.navigate(props.tab.id, url)
 }
 
-onBeforeUnmount(clearTimers)
+onBeforeUnmount(() => {
+  clearTimers()
+  releasePreview()
+})
 </script>
 
 <template>

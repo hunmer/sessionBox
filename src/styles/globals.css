@@ -226,11 +226,11 @@ img {
 
 /* 新插入的列表项（新建标签）从 0 宽/高 + 透明展开 */
 @starting-style {
-  .tab-item-wrapper:not(.tab-item-wrapper--vertical) {
+  .tab-item-wrapper:not([data-index], .tab-item-wrapper--vertical) {
     width: 0;
     opacity: 0;
   }
-  .tab-item-wrapper--vertical {
+  .tab-item-wrapper--vertical:not([data-index]) {
     height: 0;
     opacity: 0;
   }

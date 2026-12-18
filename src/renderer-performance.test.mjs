@@ -119,3 +119,207 @@ test('仅原生 WebContentsView 监测浮层，退出后不再调度全页扫描
   overlay.webviewOverlayHide()
   assert.deepEqual([observers, scans], [0, 2])
 })
+
+test('虚拟拖拽按完整顺序移动，保留视口外与折叠的标签，禁止移动固定项', () => {
+  const { moveTab } = run(read('./components/tabs/tab-list.ts'), {})
+  const tabs = Array.from({ length: 500 }, (_, i) => ({ id: String(i), pinned: i === 0 }))
+  const ids = tabs.map(t => t.id)
+  assert.deepEqual(moveTab(tabs, '1', '497', true), [ids[0], ...ids.slice(2, 498), '1', '498', '499'])
+  assert.deepEqual(moveTab(tabs, '499', '1', false), ['0', '499', ...ids.slice(1, 499)])
+  assert.equal(moveTab(tabs, '0', '499', false), null)
+  assert.equal(moveTab(tabs, 'gone', '499', false), null)
+  assert.deepEqual(tabs.map(t => t.id), ids)
+})
+
+test('连续关闭 1000 个标签并收到迟到的缩放响应后，历史状态不残留', async () => {
+  const { cleanupTabState, fetchZoomLevelAction } = run(
+    read('./stores/tab.ts') + '\nexport { cleanupTabState, fetchZoomLevelAction }',
+    { window: { api: { tab: { getZoomLevel: async () => 1 } } },
+      require: id => id === 'vue' ? vue : { defineStore() {}, useSnifferStore: () => ({ onTabClosed() {} }) } },
+  )
+  const ctx = { tabs: vue.ref([]) }
+  ctx.tabsById = vue.computed(() => new Map(ctx.tabs.value.map(tab => [tab.id, tab])))
+  const fields = ['navStates', 'favicons', 'proxyInfos', 'zoomLevels', 'frozenTabIds', 'closingTabIds']
+  for (const key of fields) ctx[key] = vue.ref(new Map())
+  const pending = []
+  for (let i = 0; i < 1000; i++) {
+    const id = String(i)
+    ctx.tabs.value.push({ id })
+    for (const key of fields) ctx[key].value.set(id, true)
+    pending.push(fetchZoomLevelAction(ctx, id))
+    cleanupTabState(id, ctx)
+  }
+  await Promise.all(pending)
+  for (const key of fields) assert.equal(ctx[key].value.size, 0, key)
+})
+
+test('标签概览只截取可见网页，每批至多 4 个，隐藏、关闭和过期响应不再占用预览', async () => {
+  const props = vue.reactive({ open: false })
+  const document = new globalThis.EventTarget()
+  document.hidden = false
+  const timers = new Set()
+  const calls = []
+  const store = { sortedTabs: Array.from({ length: 500 }, (_, i) => ({ id: String(i), url: 'https://example.test' })),
+    frozenTabIds: new Set(['2']) }
+  const services = { useWorkspaceStore: () => ({}), usePageStore: () => ({}),
+    useContainerStore: () => ({}), useTabStore: () => store }
+  let observe, unmount
+  const { screenshots } = run(setup('./components/tabs/TabOverviewDialog.vue') + '\nexport { screenshots }', {
+    document, defineProps: () => props, defineEmits() {},
+    window: { api: { tab: { capture: ids => new Promise(resolve => calls.push({ ids, resolve })) } },
+      IntersectionObserver: class {
+        constructor(fn) { observe = fn }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    },
+    require: id => id === 'vue' ? { ...vue, onUnmounted: fn => { unmount = fn } } : services,
+    setInterval: fn => { timers.add(fn); return fn }, clearInterval: fn => timers.delete(fn),
+  })
+  props.open = true
+  await vue.nextTick()
+  assert.equal(calls.length, 0)
+  const entry = (id, isIntersecting = true) => ({ target: { dataset: { previewId: id } }, isIntersecting })
+  observe(['1', '2', '3', '4', '5', '6'].map(id => entry(id)))
+  await vue.nextTick()
+  assert.deepEqual(calls[0].ids, ['1', '3', '4', '5'])
+  timers.forEach(fn => fn())
+  assert.equal(calls.length, 1)
+  observe([entry('1', false)])
+  calls[0].resolve({ 1: 'old', 3: 'image', 4: 'image', 5: 'image' })
+  await vue.nextTick()
+  assert.deepEqual(calls[1].ids, ['6'])
+  assert.equal(screenshots.value.size, 3)
+  document.hidden = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  calls[1].resolve({ 6: 'late' })
+  await vue.nextTick()
+  assert.equal(timers.size, 0)
+  assert.equal(screenshots.value.size, 0)
+  document.hidden = false
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vue.nextTick()
+  assert.equal(calls.length, 3)
+  props.open = false
+  await vue.nextTick()
+  calls[2].resolve({ 6: 'stale' })
+  await vue.nextTick()
+  assert.equal(timers.size, 0)
+  assert.equal(screenshots.value.size, 0)
+  unmount()
+})
+
+test('已关闭网页的绑定响应不会重新登记 WebContents', async () => {
+  let mount, unmount, ready, complete
+  const listeners = {}
+  const { bindElement, attachedTabIds } = run(setup('./components/tabs/WebviewHost.vue') +
+    '\nexport { bindElement, attachedTabIds }', {
+    window: { api: { on: (name, fn) => { listeners[name] = fn; return () => {} },
+      tab: { listRequestedWebviews: async () => [], attachWebview: () => new Promise(r => { complete = r }) } } },
+    require: id => id === 'vue' ? { ...vue, onMounted: fn => { mount = fn }, onUnmounted: fn => { unmount = fn } }
+      : { useTabStore: () => ({}) },
+  })
+  await mount()
+  bindElement('a', { getWebContentsId: () => 1, addEventListener: (_, fn) => { ready = fn } })
+  ready()
+  listeners['tab-webview:destroy']({ tabId: 'a' })
+  complete(true)
+  await vue.nextTick()
+  assert.equal(attachedTabIds.size, 0)
+  unmount()
+})
+
+test('悬停截图在缓存过期和导航时释放，卸载后丢弃进行中的截图', async () => {
+  const props = vue.reactive({ tab: { id: 'a', url: 'https://example.test' } })
+  let unmount, finish
+  const timers = new Set()
+  const { capturePreview, screenshotUrl } = run(setup('./components/tabs/TabItem.vue') +
+    '\nexport { capturePreview, screenshotUrl }', {
+    defineProps: () => props,
+    window: { api: { tab: { capture: () => new Promise(r => { finish = r }) } } },
+    setTimeout: fn => { timers.add(fn); return fn }, clearTimeout: fn => timers.delete(fn),
+    require: id => id === 'vue' ? { ...vue, onBeforeUnmount: fn => { unmount = fn } }
+      : { useTabStore: () => ({ favicons: new Map([['a', 'icon']]), frozenTabIds: new Set() }),
+          usePageStore: () => ({}), useSplitStore: () => ({}) },
+  })
+  async function capture() {
+    const task = capturePreview()
+    finish({ a: 'image' })
+    await task
+    assert.equal(screenshotUrl.value, 'image')
+  }
+  await capture()
+  timers.forEach(fn => fn())
+  assert.equal(screenshotUrl.value, null)
+  await capture()
+  props.tab.url = 'https://example.test/next'
+  await vue.nextTick()
+  assert.equal(screenshotUrl.value, null)
+  const pending = capturePreview()
+  unmount()
+  finish({ a: 'stale' })
+  await pending
+  assert.equal(screenshotUrl.value, null)
+  assert.equal(timers.size, 0)
+})
+
+test('横竖标签栏限制渲染范围，聚焦折叠成员时展开，拖动时保留视口外的源', async () => {
+  const virtual = await import('@tanstack/vue-virtual')
+  const rows = Array.from({ length: 500 }, (_, i) => ({
+    id: String(i), groupName: 'group', isGroupStart: i === 0,
+  }))
+  const store = vue.reactive({ groupedWorkspaceTabs: rows, activeTabId: '0', closingTabIds: new Set() })
+  const split = vue.reactive({ isSplitActive: false, focusedPane: { activeTabId: '499' } })
+  for (const vertical of [false, true]) {
+    split.isSplitActive = false
+    const scope = vue.effectScope()
+    const state = scope.run(() => run(setup('./components/tabs/TabList.vue') +
+      '\nexport { rows, list, slotProps, dragId, activeIndex, onWheel, onItemExpanded }', {
+      defineProps: () => ({ vertical }), defineSlots() {},
+      require: id => {
+        if (id === 'vue') return { ...vue, onMounted() {} }
+        if (id === '@tanstack/vue-virtual') return {
+          ...virtual,
+          useVirtualizer: options => virtual.useVirtualizer(vue.computed(() =>
+            ({ ...options.value, initialRect: { width: 800, height: 600 }, scrollToFn() {} }))),
+        }
+        return { useTabStore: () => store, useSplitStore: () => split }
+      },
+    }))
+    try {
+      const range = () => state.list.value.getVirtualItems().map(item => item.index)
+      assert.ok(range().length > 0 && range().length <= 26)
+      const scroll = { scrollLeft: 0, scrollWidth: 2000, clientWidth: 800 }
+      const event = { currentTarget: scroll, deltaY: 100, preventDefault() {} }
+      state.onWheel(event)
+      state.onWheel({ ...event, ctrlKey: true })
+      state.onWheel({ ...event, deltaX: 50 })
+      assert.equal(scroll.scrollLeft, vertical ? 0 : 100)
+      state.dragId.value = '499'
+      await vue.nextTick()
+      assert.equal(range().at(-1), 499)
+      state.dragId.value = null
+      state.slotProps(rows[0]).toggle()
+      await vue.nextTick()
+      assert.equal(state.rows.value.length, 1)
+      assert.equal(state.slotProps(rows[0]).count, 500)
+      split.isSplitActive = true
+      await vue.nextTick()
+      assert.equal(state.activeIndex.value, 499)
+      assert.equal(state.rows.value.length, 500)
+      store.groupedWorkspaceTabs = rows.slice(-40)
+      await vue.nextTick()
+      assert.equal(state.activeIndex.value, 39)
+      let reveals = 0
+      const currentTarget = { scrollIntoView() { reveals++ } }
+      for (const tab of state.rows.value) {
+        for (const propertyName of ['opacity', 'width', 'height']) {
+          state.onItemExpanded({ currentTarget, propertyName }, tab)
+        }
+      }
+      assert.equal(reveals, 1)
+      store.groupedWorkspaceTabs = rows
+    } finally { scope.stop() }
+  }
+})

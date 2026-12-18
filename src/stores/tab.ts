@@ -52,6 +52,7 @@ type GroupedTab = Tab & { groupName: string; groupColor?: string; isGroupStart: 
 
 interface TabStoreContext {
   tabs: Ref<Tab[]>
+  tabsById: ComputedRef<Map<string, Tab>>
   activeTabId: Ref<string | null>
   tabGroupFilterId: Ref<string | null>
   navStates: Ref<Map<string, NavState>>
@@ -114,6 +115,8 @@ function cleanupTabState(
   ctx.navStates.value.delete(tabId)
   ctx.favicons.value.delete(tabId)
   ctx.proxyInfos.value.delete(tabId)
+  ctx.zoomLevels.value.delete(tabId)
+  ctx.frozenTabIds.value.delete(tabId)
   useSnifferStore().onTabClosed(tabId)
   ctx.closingTabIds.value.delete(tabId)
 }
@@ -338,7 +341,7 @@ async function closeTabAction(ctx: TabStoreContext, tabId: string) {
       ctx.closingTabIds.value.add(tabId)
       await new Promise((resolve) => setTimeout(resolve, TAB_CLOSE_ANIM_MS))
     }
-    const closingTab = ctx.tabs.value.find((t) => t.id === tabId)
+    const closingTab = ctx.tabsById.value.get(tabId as string)
     if (closingTab && closingTab.pageId && !closingTab.url?.startsWith('sessionbox://')) {
       ctx.recentlyClosedTabs.value.unshift({
         pageId: closingTab.pageId,
@@ -460,25 +463,26 @@ async function openInternalPageAction(ctx: TabStoreContext, path: string) {
 
 async function zoomInAction(ctx: TabStoreContext, tabId: string) {
   await api.tab.zoomIn(tabId)
-  ctx.zoomLevels.value.set(tabId, await api.tab.getZoomLevel(tabId))
+  await fetchZoomLevelAction(ctx, tabId)
 }
 
 async function zoomOutAction(ctx: TabStoreContext, tabId: string) {
   await api.tab.zoomOut(tabId)
-  ctx.zoomLevels.value.set(tabId, await api.tab.getZoomLevel(tabId))
+  await fetchZoomLevelAction(ctx, tabId)
 }
 
 async function zoomResetAction(ctx: TabStoreContext, tabId: string) {
   await api.tab.zoomReset(tabId)
-  ctx.zoomLevels.value.set(tabId, await api.tab.getZoomLevel(tabId))
+  await fetchZoomLevelAction(ctx, tabId)
 }
 
 async function fetchZoomLevelAction(ctx: TabStoreContext, tabId: string) {
-  ctx.zoomLevels.value.set(tabId, await api.tab.getZoomLevel(tabId))
+  const level = await api.tab.getZoomLevel(tabId)
+  if (ctx.tabsById.value.has(tabId)) ctx.zoomLevels.value.set(tabId, level)
 }
 
 async function toggleMuteAction(ctx: TabStoreContext, tabId: string) {
-  const tab = ctx.tabs.value.find((t) => t.id === tabId)
+  const tab = ctx.tabsById.value.get(tabId as string)
   if (!tab) return
   const muted = !tab.muted
   tab.muted = muted
@@ -486,7 +490,7 @@ async function toggleMuteAction(ctx: TabStoreContext, tabId: string) {
 }
 
 async function togglePinAction(ctx: TabStoreContext, tabId: string) {
-  const tab = ctx.tabs.value.find((t) => t.id === tabId)
+  const tab = ctx.tabsById.value.get(tabId as string)
   if (!tab) return
   await updateTabAction(ctx, tabId, { pinned: !tab.pinned })
 }
@@ -601,7 +605,7 @@ function registerMetadataListeners(ctx: TabStoreContext) {
   })
 
   api.on('tab:title-updated', (tabId: unknown, title: unknown) => {
-    const t = ctx.tabs.value.find((t) => t.id === tabId)
+    const t = ctx.tabsById.value.get(tabId as string)
     if (t) {
       t.title = title as string
       api.tab.update(tabId as string, { title: title as string })
@@ -610,7 +614,7 @@ function registerMetadataListeners(ctx: TabStoreContext) {
   })
 
   api.on('tab:url-updated', (tabId: unknown, url: unknown) => {
-    const t = ctx.tabs.value.find((t) => t.id === tabId)
+    const t = ctx.tabsById.value.get(tabId as string)
     if (t) {
       t.url = url as string
       api.tab.update(tabId as string, { url: url as string })
@@ -619,22 +623,28 @@ function registerMetadataListeners(ctx: TabStoreContext) {
   })
 
   api.on('tab:nav-state', (tabId: unknown, state: unknown) => {
+    if (!ctx.tabsById.value.has(tabId as string)) return
     ctx.navStates.value.set(tabId as string, state as NavState)
   })
 
   api.on('tab:proxy-info', (tabId: unknown, info: unknown) => {
     const id = tabId as string
     if (!info) { ctx.proxyInfos.value.delete(id); return }
+    if (!ctx.tabsById.value.has(id)) return
     ctx.proxyInfos.value.set(id, info as TabProxyInfo)
   })
 
   api.on('tab:favicon-updated', (tabId: unknown, url: unknown) => {
+    if (!ctx.tabsById.value.has(tabId as string)) return
     const faviconUrl = url as string
     ctx.favicons.value.set(tabId as string, faviconUrl)
     if (faviconUrl.startsWith('site-icon://')) {
       const domain = faviconUrl.replace('site-icon://', '').split('?')[0]
-      const cur = ctx.faviconVersions.value.get(domain) || 0
-      ctx.faviconVersions.value.set(domain, cur + 1)
+      const versions = ctx.faviconVersions.value
+      const cur = versions.get(domain) || 0
+      versions.delete(domain)
+      versions.set(domain, cur + 1)
+      if (versions.size > 512) versions.delete(versions.keys().next().value!)
     }
   })
 }
@@ -661,6 +671,7 @@ function registerExternalEventListeners(ctx: TabStoreContext) {
 
   api.on('tab:frozen', (tabId: unknown, frozen: unknown) => {
     const id = tabId as string
+    if (!ctx.tabsById.value.has(id)) return
     if (frozen) { ctx.frozenTabIds.value.add(id) } else { ctx.frozenTabIds.value.delete(id) }
   })
 
@@ -834,7 +845,8 @@ export const useTabStore = defineStore('tab', () => {
     return buildGroupedTabs(workspaceTabs.value, tabGroupMode.value)
   })
 
-  const activeTab = computed(() => tabs.value.find((t) => t.id === activeTabId.value) ?? null)
+  const tabsById = computed(() => new Map(tabs.value.map(tab => [tab.id, tab])))
+  const activeTab = computed(() => tabsById.value.get(activeTabId.value ?? '') ?? null)
   const activeNavState = computed((): NavState => {
     if (!activeTabId.value) return { canGoBack: false, canGoForward: false, isLoading: false }
     return navStates.value.get(activeTabId.value) ?? { canGoBack: false, canGoForward: false, isLoading: false }
@@ -856,7 +868,7 @@ export const useTabStore = defineStore('tab', () => {
 
   // -- Context（传给提取出的外部函数）--
   const ctx: TabStoreContext = {
-    tabs, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions,
+    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions,
     frozenTabIds, closingTabIds, proxyInfos, mutedSites, zoomLevels, pendingExternalUrl,
     recentlyClosedTabs, sortedTabs, workspaceTabs, listenersReady, restoreReady
   }
@@ -879,11 +891,11 @@ export const useTabStore = defineStore('tab', () => {
   const switchTab_ = (tabId: string) => switchTab(ctx, tabId)
   const updateTab = (tabId: string, data: Partial<Omit<Tab, 'id'>>) => updateTabAction(ctx, tabId, data)
   const reorderTabs = async (tabIds: string[]) => {
-    await api.tab.reorder(tabIds)
     tabIds.forEach((id, order) => {
-      const t = tabs.value.find((t) => t.id === id)
+      const t = tabsById.value.get(id)
       if (t) t.order = order
     })
+    await api.tab.reorder(tabIds)
   }
   const navigate = (tabId: string, url: string) => navigateAction(ctx, tabId, url)
   const openInternalPage = (path: string) => openInternalPageAction(ctx, path)

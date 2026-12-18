@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
+import { ref, computed, watch, onUnmounted, type ObjectDirective } from 'vue'
 import { Search, Snowflake, Globe, Bookmark, History, Download, Layers, X } from 'lucide-vue-next'
 import { Dialog, DialogScrollContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useContainerStore } from '@/stores/container'
@@ -26,7 +26,6 @@ const api = window.api
 
 const selectedWorkspaceId = ref<string>('__all__')
 const screenshots = ref<Map<string, string | null>>(new Map())
-const loading = ref(false)
 const searchQuery = ref('')
 const gridRef = ref<HTMLElement | null>(null)
 const focusedIndex = ref(-1)
@@ -84,46 +83,88 @@ const displayTabs = computed(() => {
 
 // ====== 截图逻辑 ======
 
-/** 定时统一刷新间隔（毫秒） */
-const REFRESH_INTERVAL_MS = 5_000
-
+const visible = new Set<string>()
+const pending = new Set<string>()
 let refreshTimer: ReturnType<typeof setInterval> | null = null
+let capturing = false
+let generation = 0
+
+function forgetPreview(id: string) {
+  visible.delete(id)
+  pending.delete(id)
+  screenshots.value.delete(id)
+}
+
+// 主进程每批并发 4 个。每批之间重新检查，滚出视口或关闭时不再提交后续任务。
+async function captureVisible() {
+  if (capturing || !refreshTimer) return
+  capturing = true
+  try {
+    while (pending.size && refreshTimer) {
+      const ids = Array.from(pending).slice(0, 4)
+      for (const id of ids) pending.delete(id)
+      const current = generation
+      const results = await api.tab.capture(ids)
+      if (current !== generation) continue
+      for (const id of ids) {
+        if (visible.has(id)) screenshots.value.set(id, results[id] ?? null)
+      }
+    }
+  } finally {
+    capturing = false
+  }
+}
+
+function refreshVisible() {
+  if (capturing) return
+  for (const id of visible) {
+    if (!tabStore.frozenTabIds.has(id)) pending.add(id)
+  }
+  void captureVisible()
+}
+
+const observer = new window.IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    const id = (target as HTMLElement).dataset.previewId
+    if (!id) continue
+    if (!isIntersecting || tabStore.frozenTabIds.has(id)) {
+      forgetPreview(id)
+    } else {
+      visible.add(id)
+      if (refreshTimer) pending.add(id)
+    }
+  }
+  void captureVisible()
+})
+
+function observeCard(el: HTMLElement, id: string) {
+  observer.unobserve(el)
+  if (el.dataset.previewId) forgetPreview(el.dataset.previewId)
+  el.dataset.previewId = id
+  if (id) observer.observe(el)
+}
+
+const vPreview: ObjectDirective<HTMLElement, string> = {
+  mounted: (el, { value }) => observeCard(el, value),
+  updated(el, { value, oldValue }) {
+    if (value !== oldValue) observeCard(el, value)
+  },
+  beforeUnmount: el => observeCard(el, '')
+}
 
 function stopAutoRefresh() {
-  if (refreshTimer) {
-    clearInterval(refreshTimer)
-    refreshTimer = null
-  }
+  generation++
+  if (refreshTimer) clearInterval(refreshTimer)
+  refreshTimer = null
+  pending.clear()
+  screenshots.value.clear()
 }
 
-function startAutoRefresh() {
+function syncVisibility() {
   stopAutoRefresh()
-  refreshTimer = setInterval(() => {
-    // 上一轮截图未完成时跳过本次，避免请求堆积；静默刷新不打断界面
-    if (props.open && !loading.value) {
-      captureScreenshots(true)
-    }
-  }, REFRESH_INTERVAL_MS)
-}
-
-async function captureScreenshots(silent = false) {
-  const tabIds = displayTabs.value
-    .filter((t) => !tabStore.frozenTabIds.has(t.id) && !t.url.startsWith('sessionbox://'))
-    .map((t) => t.id)
-
-  if (tabIds.length === 0) {
-    screenshots.value = new Map()
-    return
-  }
-
-  // silent（定时刷新）时不切换 loading，避免网格被加载占位替换导致高度跳动
-  if (!silent) loading.value = true
-  try {
-    const results = await api.tab.capture(tabIds)
-    screenshots.value = new Map(Object.entries(results))
-  } finally {
-    if (!silent) loading.value = false
-  }
+  if (!props.open || document.hidden) return
+  refreshTimer = setInterval(refreshVisible, 5_000)
+  refreshVisible()
 }
 
 // ====== 内部页面图标 ======
@@ -204,31 +245,25 @@ function handleKeydown(e: KeyboardEvent) {
 
 // ====== 生命周期 ======
 
-watch(
-  () => props.open,
-  async (open) => {
-    if (open) {
-      selectedWorkspaceId.value = '__all__'
-      searchQuery.value = ''
-      focusedIndex.value = -1
-      await captureScreenshots()
-      startAutoRefresh()
-    } else {
-      stopAutoRefresh()
-      screenshots.value.clear()
-    }
-  }
-)
-
-onUnmounted(stopAutoRefresh)
-
-// 切换工作区时重新截图
-watch(selectedWorkspaceId, () => {
-  if (props.open) {
+watch(() => props.open, open => {
+  if (open) {
+    selectedWorkspaceId.value = '__all__'
+    searchQuery.value = ''
     focusedIndex.value = -1
-    captureScreenshots()
+    document.addEventListener('visibilitychange', syncVisibility)
+  } else {
+    document.removeEventListener('visibilitychange', syncVisibility)
   }
+  syncVisibility()
+}, { immediate: true })
+
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', syncVisibility)
+  observer.disconnect()
+  stopAutoRefresh()
 })
+
+watch(selectedWorkspaceId, () => { focusedIndex.value = -1 })
 </script>
 
 <template>
@@ -286,17 +321,7 @@ watch(selectedWorkspaceId, () => {
 
       <!-- 截图网格 -->
       <div
-        v-if="loading"
-        class="flex items-center justify-center py-12 text-sm text-muted-foreground"
-      >
-        <div
-          class="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin mr-2"
-        />
-        加载预览中...
-      </div>
-
-      <div
-        v-else-if="displayTabs.length > 0"
+        v-if="displayTabs.length > 0"
         ref="gridRef"
         class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3"
         @keydown="handleKeydown"
@@ -304,6 +329,7 @@ watch(selectedWorkspaceId, () => {
         <button
           v-for="(tab, index) in displayTabs"
           :key="tab.id"
+          v-preview="tabStore.frozenTabIds.has(tab.id) || tab.url.startsWith('sessionbox://') ? '' : tab.id"
           class="group relative rounded-lg border overflow-hidden transition-all focus:outline-none"
           :class="[
             focusedIndex === index
@@ -359,6 +385,7 @@ watch(selectedWorkspaceId, () => {
                 :src="tabStore.favicons.get(tab.id)"
                 alt=""
                 class="w-3.5 h-3.5 rounded-sm flex-shrink-0 object-cover"
+                loading="lazy"
                 @error="($event.target as HTMLImageElement).style.display = 'none'"
               >
               <img
@@ -366,6 +393,7 @@ watch(selectedWorkspaceId, () => {
                 :src="getFaviconUrl(tab.url)"
                 alt=""
                 class="w-3.5 h-3.5 rounded-sm flex-shrink-0 object-cover"
+                loading="lazy"
                 @error="($event.target as HTMLImageElement).style.display = 'none'"
               >
               <p class="text-[11px] font-medium truncate leading-tight">
@@ -398,7 +426,7 @@ watch(selectedWorkspaceId, () => {
 
       <!-- 空状态 -->
       <div
-        v-if="!loading && displayTabs.length === 0"
+        v-if="displayTabs.length === 0"
         class="py-12 text-center text-sm text-muted-foreground"
       >
         暂无打开的标签页
