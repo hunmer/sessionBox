@@ -9,7 +9,7 @@ import {
   saveTabs,
   getPageById,
   getContainerById,
-  getRestoreLastUrl
+  getTabRestoreState
 } from '../services/store'
 import { webviewManager } from '../services/webview-manager'
 import { trayWindowManager } from '../services/tray-window'
@@ -348,11 +348,10 @@ export function registerTabIpcHandlers(): void {
   // 先清除旧视图，避免刷新时重复叠加
   ipcMain.handle('tab:restore-all', () => {
     webviewManager.destroyAll()
-    const restoreLastUrl = getRestoreLastUrl()
-    const tabs = listTabs()
+    const { tabs, pagesById, restoreLastUrl } = getTabRestoreState()
     for (const tab of tabs) {
       if (tab.pageId) {
-        const page = getPageById(tab.pageId)
+        const page = pagesById.get(tab.pageId)
         if (page) {
           // 开启恢复：用上次 URL；关闭恢复：用 originUrl，没有则回退到 page.url
           const finalUrl = restoreLastUrl

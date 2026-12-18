@@ -15,8 +15,9 @@ function createHarness() {
   let frameId = 0
   let resize
   let disconnected = false
+  let timers = 0
   const window = {
-    setTimeout: () => 1,
+    setTimeout: () => ++timers,
     clearTimeout() {},
     addEventListener() {},
     removeEventListener() {},
@@ -82,6 +83,7 @@ function createHarness() {
   }))
   return {
     result,
+    timerCount: () => timers,
     setTranslate: (x) => { translateX = x },
     setWidth: (value) => { width = value },
     mount: () => mounted.forEach((callback) => callback()),
@@ -99,6 +101,21 @@ function createHarness() {
     },
   }
 }
+
+test('侧栏连续调整宽度不积压延迟测量任务', () => {
+  const harness = createHarness()
+  try {
+    harness.mount()
+    for (let i = 0; i < 60; i++) {
+      harness.setWidth(240 + i)
+      harness.resize()
+      harness.flush()
+    }
+    assert.equal(harness.timerCount(), 0)
+  } finally {
+    harness.dispose()
+  }
+})
 
 for (const translateX of [-24, -12, 0]) {
   test(`首次测量不受行滑入动画 translateX(${translateX}px) 影响`, () => {

@@ -46,7 +46,7 @@ export function refreshWebviewOverlayState(): void {
 }
 
 function scheduleOverlayStateSync(): void {
-  if (typeof window === 'undefined' || rafId != null) return
+  if (!observer || typeof window === 'undefined' || rafId != null) return
 
   rafId = window.requestAnimationFrame(() => {
     rafId = null

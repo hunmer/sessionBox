@@ -33,16 +33,22 @@ async function refreshMemory() {
   }
 }
 
-onMounted(() => {
-  refreshMemory()
+function syncMemoryPolling() {
+  if (timer !== null) clearInterval(timer)
+  timer = null
+  if (document.hidden) return
+  void refreshMemory()
   timer = setInterval(refreshMemory, 5000)
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', syncMemoryPolling)
+  syncMemoryPolling()
 })
 
 onUnmounted(() => {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
+  document.removeEventListener('visibilitychange', syncMemoryPolling)
+  if (timer !== null) clearInterval(timer)
 })
 </script>
 

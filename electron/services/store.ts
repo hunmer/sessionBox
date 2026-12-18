@@ -656,7 +656,32 @@ export function getProxyById(id: string): Proxy | undefined {
   return getCollection('proxies').find((p) => p.id === id)
 }
 
+// electron-store 每次 get 都会同步读取整个文件。一次激活只使用同一份配置快照。
+export function getTabProxyBinding(pageId: string, overrideId?: string) {
+  const { pages = [], containers = defaults.containers, groups = [], proxies = [] } = store.store
+  const page = pages.find(p => p.id === pageId)
+  const override = overrideId && proxies.find(p => p.id === overrideId)
+  if (override) return { page, proxy: override, isOverride: true }
+  if (!page) return { page, proxy: undefined, isOverride: false }
+
+  const containerId = page.containerId || 'default'
+  const proxyId = page.proxyId
+    ?? containers.find(c => c.id === containerId)?.proxyId
+    ?? groups.find(g => g.id === page.groupId)?.proxyId
+  const proxy = proxyId ? proxies.find(p => p.id === proxyId) : undefined
+  return { page, proxy, isOverride: false }
+}
+
 // ====== Tab 操作 ======
+
+export function getTabRestoreState() {
+  const { tabs = [], pages = [], restoreLastUrl = false } = store.store
+  return {
+    tabs: tabs.sort((a, b) => a.order - b.order),
+    pagesById: new Map(pages.map(page => [page.id, page])),
+    restoreLastUrl
+  }
+}
 
 export function listTabs(): Tab[] {
   return getCollection('tabs').sort((a, b) => a.order - b.order)

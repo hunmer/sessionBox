@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, nextTick, ref, watch, computed } from 'vue'
+import { onMounted, onUnmounted, nextTick, ref, watch, computed, defineAsyncComponent } from 'vue'
 import { Info, Loader2, RotateCw } from 'lucide-vue-next'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
@@ -42,8 +42,6 @@ import { useMcpStore } from '@/stores/mcp'
 import { createChatStore } from '@/stores/chat'
 import { useChatUIStore } from '@/stores/chat-ui'
 import { useAIProviderStore } from '@/stores/ai-provider'
-import ChatPanel from '@/components/chat/ChatPanel.vue'
-import DebuggerPage from '@/components/debugger/DebuggerPage.vue'
 import { useIpcEvent } from '@/composables/useIpc'
 import { isOverlayActive, isWebviewBlocked, setForcedWebviewBlocked, startWebviewOverlayDetection, stopWebviewOverlayDetection } from '@/lib/webview-overlay'
 import { registerShortcutActionHandler } from '@/lib/shortcut-action'
@@ -52,6 +50,9 @@ import { createCloseTabShortcutHandler } from '@/lib/close-tab-shortcut'
 import type { TabImplementation } from '../preload'
 
 type ImmersiveEdge = 'top' | 'left' | 'right' | 'bottom'
+
+const ChatPanel = defineAsyncComponent(() => import('@/components/chat/ChatPanel.vue'))
+const DebuggerPage = defineAsyncComponent(() => import('@/components/debugger/DebuggerPage.vue'))
 
 const containerStore = useContainerStore()
 const wallpaperStore = useWallpaperStore()
@@ -491,9 +492,10 @@ function bindWebviewContainerObserver() {
 }
 
 onMounted(async () => {
-  startWebviewOverlayDetection()
   window.addEventListener('beforeunload', handleBeforeUnload)
   tabImplementation.value = await window.api.settings.getTabImplementation()
+  // webview 参与 DOM 层叠，只有原生视图需要根据浮层隐藏。
+  if (tabImplementation.value === 'browsercontent') startWebviewOverlayDetection()
 
   await Promise.all([
     workspaceStore.init(),

@@ -803,7 +803,6 @@ function registerSkillIpc(): void {
 /** 系统信息 IPC */
 function registerSystemIpc(): void {
   ipcMain.handle('system:memory', () => {
-    const processMemory = process.getProcessMemoryInfo()
     const systemMemory = process.getSystemMemoryInfo()
     const appMetrics = app.getAppMetrics()
 

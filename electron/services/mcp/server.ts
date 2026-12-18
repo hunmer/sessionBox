@@ -1,12 +1,11 @@
 import { BrowserWindow } from 'electron'
 import { createServer, IncomingMessage, ServerResponse, Server } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js'
 import * as store from '../store'
 import * as bookmarkStore from '../bookmark-store'
 import { webviewManager } from '../webview-manager'
-import { registerAllTools } from './tools'
 import type { ToolContext, McpStatus } from './types'
 
 const DEFAULT_PORT = 9527
@@ -25,6 +24,13 @@ class McpServerService {
 
   async start(): Promise<void> {
     if (this.running) return
+
+    // 默认关闭时，查询状态无需初始化 SDK 和工具的校验规则。
+    const [{ McpServer }, { SSEServerTransport }, { registerAllTools }] = await Promise.all([
+      import('@modelcontextprotocol/sdk/server/mcp.js'),
+      import('@modelcontextprotocol/sdk/server/sse.js'),
+      import('./tools')
+    ])
 
     const ctx: ToolContext = {
       store,

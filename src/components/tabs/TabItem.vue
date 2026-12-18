@@ -154,6 +154,9 @@ const isWebPage = computed(() => props.tab.url?.startsWith('http'))
 
 // ====== 悬浮预览 ======
 const api = window.api
+// 首次使用才挂载浮层，之后由组件自己管理关闭动画。
+const menuMounted = ref(false)
+const previewMounted = ref(false)
 const previewOpen = ref(false)
 const screenshotUrl = ref<string | null>(null)
 const screenshotLoading = ref(false)
@@ -179,6 +182,7 @@ function handleTriggerEnter() {
   if (closeTimer) { clearTimeout(closeTimer); closeTimer = null }
   if (!canPreview.value) return
   hoverTimer = setTimeout(() => {
+    previewMounted.value = true
     previewOpen.value = true
     capturePreview()
   }, 1500)
@@ -266,7 +270,7 @@ onBeforeUnmount(clearTimers)
 <template>
   <Popover :open="previewOpen">
     <PopoverAnchor>
-      <ContextMenu>
+      <ContextMenu @update:open="menuMounted = true">
         <ContextMenuTrigger as-child>
           <div
             class="group flex items-center gap-2 h-[30px] cursor-pointer transition-[color,background-color,border-color,box-shadow,opacity,padding] select-none border rounded-xl"
@@ -354,7 +358,10 @@ onBeforeUnmount(clearTimers)
             </Transition>
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent class="w-48">
+        <ContextMenuContent
+          v-if="menuMounted"
+          class="w-48"
+        >
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <VolumeX
@@ -420,6 +427,7 @@ onBeforeUnmount(clearTimers)
       </ContextMenu>
     </PopoverAnchor>
     <PopoverContent
+      v-if="previewMounted"
       :side="vertical ? 'right' : 'bottom'"
       :side-offset="4"
       class="w-[280px] p-0 overflow-hidden pointer-events-auto"

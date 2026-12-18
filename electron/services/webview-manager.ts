@@ -96,7 +96,8 @@ class WebviewManager {
   async refreshProxyInfo(tabId: string): Promise<void> {
     const entry = this.views.get(tabId)
     if (!entry) return
-    await doRefreshProxyInfo(this.mainWindow, tabId, entry, this.sessionProxyEnabled, this.tabProxyOverride)
+    const state = resolveProxyRuntimeState(tabId, entry, this.sessionProxyEnabled, this.tabProxyOverride)
+    await doRefreshProxyInfo(this.mainWindow, tabId, entry, state)
   }
 
   async detectProxyInfo(tabId: string): Promise<{ ok: boolean; ip?: string; error?: string }> {
@@ -532,13 +533,21 @@ class WebviewManager {
     sendProxyInfo(this.mainWindow, tabId, null)
   }
 
-  private hideAllViews(): void {
-    this.visibleTabIds.clear()
-    this.multiBoundsActive = false
-    for (const [, entry] of this.views) {
+  // 新视图初始化时已隐藏，只需收起上一轮布局中离开的视图。
+  private setVisibleTabs(next: Set<string>): void {
+    for (const id of this.visibleTabIds) {
+      if (next.has(id)) continue
+      const entry = this.views.get(id)
+      if (!entry) continue
       entry.view.setVisible(false)
       entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
     }
+    this.visibleTabIds = next
+  }
+
+  private hideAllViews(): void {
+    this.setVisibleTabs(new Set())
+    this.multiBoundsActive = false
   }
 
   // ====== 视图切换与布局 ======
@@ -557,19 +566,16 @@ class WebviewManager {
 
     target.lastActiveAt = Date.now()
     this.activeTabId = tabId
-    if (!this.multiBoundsActive) {
-      this.visibleTabIds = new Set([tabId])
-    }
 
     const extensions = getExtensionsForContainer(target.containerId || null)
     extensions.selectTab(target.view.webContents)
 
     broadcastToRenderer('on:tab:activated', tabId)
-    const activatedPage = getPageById(target.pageId)
-    pluginEventBus.emit('tab:activated', { tabId, pageId: target.pageId, groupId: activatedPage?.groupId ?? null })
+    const state = resolveProxyRuntimeState(tabId, target, this.sessionProxyEnabled, this.tabProxyOverride)
+    pluginEventBus.emit('tab:activated', { tabId, pageId: target.pageId, groupId: state.groupId ?? null })
     this.mainWindow.webContents.send('on:tab:activated', tabId)
     this.mainWindow.webContents.send('on:tab:request-bounds')
-    void this.refreshProxyInfo(tabId)
+    void doRefreshProxyInfo(this.mainWindow, tabId, target, state)
   }
 
   updateBounds(rect: { x: number; y: number; width: number; height: number }): void {
@@ -578,17 +584,11 @@ class WebviewManager {
     if (!entry) return
 
     this.multiBoundsActive = false
-    this.visibleTabIds = new Set([this.activeTabId])
 
     entry.view.setBounds(this.reserveResizeGutter(rect))
     entry.view.setVisible(this.overlayVisible)
     entry.lastActiveAt = Date.now()
-
-    for (const [id, otherEntry] of this.views) {
-      if (id === this.activeTabId) continue
-      otherEntry.view.setVisible(false)
-      otherEntry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
-    }
+    this.setVisibleTabs(new Set([this.activeTabId]))
   }
 
   updateMultiBounds(paneBounds: Array<{ tabId: string; rect: { x: number; y: number; width: number; height: number } }>): void {
@@ -607,31 +607,25 @@ class WebviewManager {
       }
     }
 
-    this.visibleTabIds = visibleTabIds
-
-    for (const [id, entry] of this.views) {
-      if (!visibleTabIds.has(id)) {
-        entry.view.setVisible(false)
-        entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
-      }
-    }
+    this.setVisibleTabs(visibleTabIds)
   }
 
   setViewVisible(tabId: string, visible: boolean): void {
     const entry = this.views.get(tabId)
-    if (entry) entry.view.setVisible(visible)
+    if (!entry) return
+    if (visible) this.visibleTabIds.add(tabId)
+    entry.view.setVisible(visible)
   }
 
   setOverlayVisible(visible: boolean): void {
     const effectiveVisible = this.tabImplementation === 'webview' ? true : visible
     this.overlayVisible = effectiveVisible
-    const targetTabIds = this.visibleTabIds.size > 0
+    const targetTabIds = this.multiBoundsActive
       ? this.visibleTabIds
-      : this.activeTabId ? new Set([this.activeTabId]) : new Set<string>()
+      : this.activeTabId ? [this.activeTabId] : []
 
     for (const tabId of targetTabIds) {
-      const entry = this.views.get(tabId)
-      if (entry) entry.view.setVisible(effectiveVisible)
+      this.setViewVisible(tabId, effectiveVisible)
     }
   }
 

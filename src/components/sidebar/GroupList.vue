@@ -277,8 +277,18 @@ function clearHoverActivateTimer() {
   hoverActivateTimer = null
 }
 
+const tabsByPage = computed(() => {
+  const map = new Map<string, Tab[]>()
+  for (const tab of tabStore.sortedTabs) {
+    const list = map.get(tab.pageId)
+    if (list) list.push(tab)
+    else map.set(tab.pageId, [tab])
+  }
+  return map
+})
+
 function pageTabsOf(pageId: string): Tab[] {
-  return tabStore.sortedTabs.filter((tab) => tab.pageId === pageId)
+  return tabsByPage.value.get(pageId) ?? []
 }
 
 function onExternalDragover(node: FolderTreeNodeData, event: DragEvent) {

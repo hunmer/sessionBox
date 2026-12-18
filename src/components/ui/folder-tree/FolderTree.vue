@@ -72,7 +72,6 @@ const emit = defineEmits<{
 }>()
 
 const isFolder = computed(() => props.itemType === 'folder')
-console.log('[FolderTree:debug] setup rerun', new Date().toISOString())
 const sectionTitle = computed(() => props.title ?? (isFolder.value ? '文件夹' : '标签'))
 const defaultIcon = computed(() => (isFolder.value ? 'folder' : 'label'))
 

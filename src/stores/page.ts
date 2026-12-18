@@ -6,6 +6,7 @@ const api = window.api
 
 export const usePageStore = defineStore('page', () => {
   const pages = ref<Page[]>([])
+  const pagesById = computed(() => new Map(pages.value.map(page => [page.id, page])))
 
   const pagesByGroup = computed(() => {
     const map = new Map<string, Page[]>()
@@ -18,7 +19,7 @@ export const usePageStore = defineStore('page', () => {
   })
 
   function getPage(id: string): Page | undefined {
-    return pages.value.find(p => p.id === id)
+    return pagesById.value.get(id)
   }
 
   async function loadPages() {

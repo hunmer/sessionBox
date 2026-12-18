@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import EmojiPicker from 'vue3-emoji-picker'
+import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import 'vue3-emoji-picker/css'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -8,6 +7,8 @@ import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { lucideIconNames, resolveLucideIcon } from '@/lib/lucide-resolver'
 import { useThemeStore } from '@/stores/theme'
+
+const EmojiPicker = defineAsyncComponent(() => import('vue3-emoji-picker'))
 
 const props = defineProps<{
   open: boolean

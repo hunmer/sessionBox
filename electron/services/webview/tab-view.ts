@@ -9,13 +9,30 @@ export interface TabViewBounds {
 
 /** 两种标签页宿主共用的最小生命周期契约。 */
 export abstract class BaseTabView {
+  private visible?: boolean
+  private bounds?: TabViewBounds
+
   constructor(
     public readonly tabId: string,
     public readonly webContents: WebContents
   ) {}
 
-  abstract setVisible(visible: boolean): void
-  abstract setBounds(bounds: TabViewBounds): void
+  setVisible(visible: boolean): void {
+    if (this.visible === visible) return
+    this.applyVisible(visible)
+    this.visible = visible
+  }
+
+  setBounds(bounds: TabViewBounds): void {
+    const prev = this.bounds
+    if (prev && prev.x === bounds.x && prev.y === bounds.y
+      && prev.width === bounds.width && prev.height === bounds.height) return
+    this.applyBounds(bounds)
+    this.bounds = { ...bounds }
+  }
+
+  protected abstract applyVisible(visible: boolean): void
+  protected abstract applyBounds(bounds: TabViewBounds): void
   abstract destroy(): void
 }
 
@@ -29,11 +46,11 @@ export class BrowserContentTabView extends BaseTabView {
     mainWindow.contentView.addChildView(view)
   }
 
-  setVisible(visible: boolean): void {
+  protected applyVisible(visible: boolean): void {
     this.view.setVisible(visible)
   }
 
-  setBounds(bounds: TabViewBounds): void {
+  protected applyBounds(bounds: TabViewBounds): void {
     this.view.setBounds(bounds)
   }
 
@@ -56,11 +73,11 @@ export class WebviewTabView extends BaseTabView {
     super(tabId, webContents)
   }
 
-  setVisible(visible: boolean): void {
+  protected applyVisible(visible: boolean): void {
     this.send('on:tab-webview:set-visible', { tabId: this.tabId, visible })
   }
 
-  setBounds(bounds: TabViewBounds): void {
+  protected applyBounds(bounds: TabViewBounds): void {
     this.send('on:tab-webview:set-bounds', { tabId: this.tabId, bounds })
   }
 

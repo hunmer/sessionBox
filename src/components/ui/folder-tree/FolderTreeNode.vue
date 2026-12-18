@@ -30,6 +30,7 @@ const selected = computed(() => api?.selectedKey.value === props.node.id)
 
 /** 右键菜单 / 行尾操作区（业务渲染器） */
 const menuVNode = computed(() => api?.menuRenderer?.(props.node) ?? null)
+const menuMounted = ref(false)
 const actionsVNode = computed(() => api?.actionsRenderer?.(props.node) ?? null)
 
 /* ---- 折叠动画两态：mounted 控制是否渲染子行，expanded 控制 grid-rows 过渡 ---- */
@@ -184,7 +185,10 @@ const vDigitPop: Directive<HTMLElement, number | undefined> = {
 
 <template>
   <!-- 有右键菜单渲染器：行包 ContextMenu（Trigger as-child 不产生额外 DOM） -->
-  <ContextMenu v-if="menuVNode">
+  <ContextMenu
+    v-if="menuVNode"
+    @update:open="menuMounted = true"
+  >
     <ContextMenuTrigger as-child>
       <div v-bind="rowBindings">
         <NodeIcon :icon="node.icon" :fallback="defaultIcon" />
@@ -217,7 +221,7 @@ const vDigitPop: Directive<HTMLElement, number | undefined> = {
         </span>
       </div>
     </ContextMenuTrigger>
-    <ContextMenuContent>
+    <ContextMenuContent v-if="menuMounted">
       <component :is="menuVNode" />
     </ContextMenuContent>
   </ContextMenu>

@@ -1,9 +1,10 @@
 import type { BrowserWindow } from 'electron'
 import type { ViewEntry } from './types'
-import { getProxyById, getContainerById, getGroupById, getPageById, type Proxy } from '../store'
+import { getTabProxyBinding, type Proxy } from '../store'
 import { applyProxyToSession, fetchSessionExitIp } from '../proxy'
 
 export interface ProxyRuntimeState {
+  groupId?: string
   proxy?: Proxy
   isOverride: boolean
   proxyEnabled: boolean
@@ -12,12 +13,7 @@ export interface ProxyRuntimeState {
 }
 
 export function getEffectiveProxy(pageId: string): Proxy | undefined {
-  const page = getPageById(pageId)
-  if (!page) return undefined
-  const containerId = page.containerId || 'default'
-  const container = getContainerById(containerId)
-  const proxyId = page.proxyId ?? container?.proxyId ?? getGroupById(page.groupId)?.proxyId
-  return proxyId ? getProxyById(proxyId) : undefined
+  return getTabProxyBinding(pageId).proxy
 }
 
 export function getProxyBindingText(proxy: Proxy): string {
@@ -36,21 +32,11 @@ export function resolveProxyRuntimeState(
   sessionProxyEnabled: Map<string, boolean>,
   tabProxyOverride: Map<string, string>
 ): ProxyRuntimeState {
-  const overrideProxyId = tabProxyOverride.get(tabId)
-  let proxy: Proxy | undefined
-  let isOverride = false
-
-  if (overrideProxyId) {
-    proxy = getProxyById(overrideProxyId)
-    isOverride = !!proxy
-  }
+  const { page, proxy, isOverride } = getTabProxyBinding(entry.pageId, tabProxyOverride.get(tabId))
+  const groupId = page?.groupId
 
   if (!proxy) {
-    proxy = getEffectiveProxy(entry.pageId)
-  }
-
-  if (!proxy) {
-    return { isOverride: false, proxyEnabled: false, applied: false }
+    return { groupId, isOverride: false, proxyEnabled: false, applied: false }
   }
 
   const proxyEnabled = proxy.enabled !== false
@@ -58,7 +44,7 @@ export function resolveProxyRuntimeState(
     ? proxyEnabled
     : proxyEnabled && (sessionProxyEnabled.get(entry.containerId) ?? false)
 
-  return { proxy, isOverride, proxyEnabled, applied, bindingText: getProxyBindingText(proxy) }
+  return { groupId, proxy, isOverride, proxyEnabled, applied, bindingText: getProxyBindingText(proxy) }
 }
 
 export function sendProxyInfo(
@@ -74,17 +60,14 @@ export async function refreshProxyInfo(
   mainWindow: BrowserWindow | null,
   tabId: string,
   entry: ViewEntry,
-  sessionProxyEnabled: Map<string, boolean>,
-  tabProxyOverride: Map<string, string>
+  state: ProxyRuntimeState
 ): Promise<void> {
   if (entry.view.webContents.isDestroyed()) {
     sendProxyInfo(mainWindow, tabId, null)
     return
   }
 
-  const { proxy, isOverride, proxyEnabled, applied, bindingText } = resolveProxyRuntimeState(
-    tabId, entry, sessionProxyEnabled, tabProxyOverride
-  )
+  const { proxy, isOverride, proxyEnabled, applied, bindingText } = state
 
   if (!proxy) {
     sendProxyInfo(mainWindow, tabId, null)

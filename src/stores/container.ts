@@ -15,6 +15,9 @@ export const useContainerStore = defineStore('container', () => {
 
   // ====== 计算属性 ======
 
+  const containersById = computed(() => new Map(containers.value.map(item => [item.id, item])))
+  const groupsById = computed(() => new Map(groups.value.map(item => [item.id, item])))
+
   /** 排序后的分组列表 */
   const sortedGroups = computed(() =>
     [...groups.value].sort((a, b) => a.order - b.order)
@@ -33,12 +36,12 @@ export const useContainerStore = defineStore('container', () => {
 
   /** 根据 ID 获取容器 */
   function getContainer(id: string): Container | undefined {
-    return containers.value.find((c) => c.id === id)
+    return containersById.value.get(id)
   }
 
   /** 根据 ID 获取分组 */
   function getGroup(id: string): Group | undefined {
-    return groups.value.find((g) => g.id === id)
+    return groupsById.value.get(id)
   }
 
   // ====== 分组操作 ======
