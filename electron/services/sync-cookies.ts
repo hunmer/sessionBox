@@ -2,20 +2,8 @@
  * 数据同步的 cookie 纯函数（不依赖 electron，便于单元测试）
  */
 
-/** 可被同步的 Cookie 字段（与 Electron cookies.get 返回 / cookies.set 参数对齐） */
-export interface SyncCookie {
-  name: string
-  value: string
-  domain: string
-  path: string
-  secure: boolean
-  httpOnly: boolean
-  hostOnly?: boolean
-  session?: boolean
-  /** Unix 秒；缺省为会话 cookie */
-  expirationDate?: number
-  sameSite?: 'unspecified' | 'no_restriction' | 'lax' | 'strict'
-}
+import type { SyncCookie } from '../../shared/models'
+export type { SyncCookie } from '../../shared/models'
 
 /** 容器 id → session partition（与 webview-manager 保持一致） */
 export function containerPartition(containerId: string): string {

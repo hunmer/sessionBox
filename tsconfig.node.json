@@ -13,6 +13,6 @@
     "types": ["electron-vite/node"],
     "skipLibCheck": true
   },
-  "include": ["electron/**/*", "preload/**/*", "electron.vite.config.ts", "src/lib/agent/tools.ts"],
+  "include": ["shared/**/*.ts", "electron/**/*", "preload/**/*", "electron.vite.config.ts", "src/lib/agent/tools.ts"],
   "exclude": ["electron/**/*.test.ts"]
 }

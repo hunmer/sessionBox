@@ -1,33 +1,5 @@
-/** 插件元信息（info.json 内容） */
-export interface PluginInfo {
-  id: string
-  name: string
-  version: string
-  description: string
-  author: {
-    name: string
-    email?: string
-    url?: string
-  }
-  tags?: string[]
-  minAppVersion?: string
-  hasView?: boolean
-  defaultBehavior?: { type: 'browserWindow'; url: string }
-}
-
-/** 插件展示信息（传递给渲染进程） */
-export interface PluginMeta {
-  id: string
-  name: string
-  version: string
-  description: string
-  author: { name: string; email?: string; url?: string }
-  tags: string[]
-  hasView: boolean
-  enabled: boolean
-  iconPath: string
-  defaultBehavior?: PluginInfo['defaultBehavior']
-}
+import type { PluginInfo } from '../../shared/models'
+export type { PluginInfo, PluginMeta } from '../../shared/models'
 
 /** 在线插件商店条目 */
 export interface RemotePlugin {

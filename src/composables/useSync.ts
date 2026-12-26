@@ -18,7 +18,7 @@ import {
 
 const api = window.api
 
-export type SyncTypeKey = 'bookmarks' | 'history' | 'extensions' | 'plugins' | 'proxies' | 'containers'
+export type SyncTypeKey = keyof import('../../shared/models').SyncTypes
 
 export interface SyncTypeResult {
   type: SyncTypeKey

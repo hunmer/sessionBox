@@ -22,18 +22,7 @@ export interface SyncExtensionItem {
   enabled: boolean
 }
 
-export interface SyncCookieItem {
-  name: string
-  value: string
-  domain: string
-  path: string
-  secure: boolean
-  httpOnly: boolean
-  hostOnly?: boolean
-  session?: boolean
-  expirationDate?: number
-  sameSite?: string
-}
+export type SyncCookieItem = import('../../shared/models').SyncCookie
 
 export interface BookmarksPayload {
   folders: BookmarkFolder[]

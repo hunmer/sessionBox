@@ -15,7 +15,7 @@
 
 | 层级 | 技术 |
 |------|------|
-| 框架 | Electron 33 |
+| 框架 | Electron（版本见 [package.json](package.json)） |
 | 前端 | Vue 3 + TypeScript |
 | 状态管理 | Pinia |
 | UI 组件 | shadcn-vue (Radix Vue) |
@@ -28,6 +28,9 @@
 ```bash
 # 安装依赖
 pnpm install
+
+# 架构和行为检查（Node 24）
+pnpm check:contracts
 
 # 开发模式（热重载）
 pnpm dev
@@ -48,6 +51,7 @@ sessionBox/
 │   ├── ipc/           # IPC 处理器
 │   └── services/      # 核心服务（store、webview、proxy）
 ├── preload/           # 预加载 - contextBridge API 桥接
+├── shared/            # 跨进程模型
 ├── src/               # 渲染进程 - Vue 3 UI
 │   ├── components/    # UI 组件
 │   ├── stores/        # Pinia 状态管理

@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron'
 import type { ReadableStream } from 'node:stream/web'
+import type { ChatCompletionParams } from '../../shared/models'
 import { getAIProvider, listTabs, listGroups, listPages, listWorkspaces, getPageById, getGroupById } from './store'
 import { webviewManager } from './webview-manager'
 import {
@@ -15,18 +16,8 @@ import {
   executeRecordingTool,
 } from './ai-proxy-tools'
 
-interface ProxyRequest {
+interface ProxyRequest extends ChatCompletionParams {
   _requestId: string
-  providerId: string
-  modelId: string
-  system?: string
-  messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>
-  tools?: Array<Record<string, unknown>>
-  stream: boolean
-  maxTokens?: number
-  thinking?: { type: 'enabled'; budgetTokens: number }
-  targetTabId?: string
-  enabledToolNames?: string[]
   _mode?: string
 }
 
@@ -48,6 +39,52 @@ function delay(ms: number): Promise<void> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// 只信任当前请求中已返回给模型的工具信息。并行调用之间看不到同轮结果。
+class ToolDiscovery {
+  private categories = new Set<string>()
+  private listed = new Set<string>()
+  private required = new Map<string, string[]>()
+
+  check({ name, args }: ParsedToolCall): string | undefined {
+    if (!isRecord(args)) return '工具参数必须是对象。'
+    const raw = args.tool_name || args.toolName || args.name
+    const tool = typeof raw === 'string' ? resolveBrowserBusinessToolName(raw) : ''
+    switch (name) {
+      case 'list_categories': return
+      case 'list_tools_by_category':
+        if (!this.categories.has(String(args.category))) return '请先调用 list_categories 选择可用分类。'
+        return
+      case 'get_tool_detail':
+        if (!this.listed.has(tool)) return '请先调用 list_tools_by_category 选择已启用的工具。'
+        return
+      case 'execute_tool': {
+        const fields = this.required.get(tool)
+        if (!fields) return '请先调用 get_tool_detail 查看此工具。'
+        const input = isRecord(args.args) ? args.args : {}
+        const missing = fields.filter(key => !Object.hasOwn(input, key))
+        if (missing.length) return '缺少必填参数 ' + missing.join(', ')
+        return
+      }
+      default: return '请从 list_categories 开始，通过 execute_tool 调用业务工具。'
+    }
+  }
+
+  observe(result: unknown): void {
+    if (!isRecord(result) || !isRecord(result.data)) return
+    const { categories, tools, name } = result.data
+    if (result.stage === 'category_list' && Array.isArray(categories)) {
+      for (const category of categories) this.categories.add(category.name)
+    }
+    if (result.stage === 'tool_list' && Array.isArray(tools)) {
+      for (const tool of tools) this.listed.add(tool.name)
+    }
+    const schema = result.data.input_schema
+    if (result.stage === 'tool_detail' && typeof name === 'string' && isRecord(schema)) {
+      this.required.set(name, Array.isArray(schema.required) ? schema.required : [])
+    }
+  }
 }
 
 interface ImageToolContent {
@@ -103,6 +140,7 @@ export async function proxyChatCompletions(
     const apiUrl = `${provider.apiBase.replace(/\/$/, '')}/v1/messages`
     const MAX_TOOL_ROUNDS = 100
     const currentMessages = [...messages]
+    const discovery = new ToolDiscovery()
     const cumulativeUsage = { inputTokens: 0, outputTokens: 0 }
     let contentBlockOffset = 0
 
@@ -170,10 +208,11 @@ export async function proxyChatCompletions(
       }
 
       const toolResults: Array<Record<string, unknown>> = []
+      const results: unknown[] = []
       for (const tc of parsed.toolCalls) {
-        console.log(`[ai-proxy] executing tool: ${tc.name}, args: ${JSON.stringify(tc.args)}`)
-        let result: any
-        result = await executeTool(tc.name, tc.args, targetTabId, enabledToolNames)
+        const error = discovery.check(tc)
+        const result = error ? { error } : await executeTool(tc.name, tc.args, targetTabId, enabledToolNames)
+        results.push(result)
 
         let toolResultContent: string | Array<Record<string, unknown>>
         const img = getImageToolContent(result)
@@ -185,7 +224,6 @@ export async function proxyChatCompletions(
           console.log(`[ai-proxy] tool ${tc.name} result: screenshot ${img.width}x${img.height}`)
         } else {
           toolResultContent = typeof result === 'string' ? result : JSON.stringify(result)
-          console.log(`[ai-proxy] tool ${tc.name} result: ${(toolResultContent as string).slice(0, 200)}`)
         }
 
         const safeResult = typeof result === 'string' ? result : JSON.parse(JSON.stringify(result))
@@ -193,6 +231,7 @@ export async function proxyChatCompletions(
         toolResults.push({ type: 'tool_result', tool_use_id: tc.id, content: toolResultContent })
       }
 
+      for (const result of results) discovery.observe(result)
       currentMessages.push({ role: 'assistant', content: assistantContent })
       currentMessages.push({ role: 'user', content: toolResults })
     }
@@ -318,7 +357,7 @@ async function parseSSEStream(
             const parsed = JSON.parse(buf.json || '{}')
             toolCalls[buf.callIndex].args = parsed
             send('on:chat:tool-call-args', { requestId, toolUseId: toolCalls[buf.callIndex].id, args: parsed })
-          } catch { console.error(`[ai-proxy] failed to parse tool args JSON: ${buf.json}`) }
+          } catch { console.error('[ai-proxy] failed to parse tool args JSON', { requestId, index: event.index }) }
           toolJsonBuffers.delete(event.index as number)
         }
       }
@@ -353,7 +392,6 @@ export async function executeTool(
   targetTabId?: string,
   enabledToolNames?: string[],
 ): Promise<unknown> {
-  console.log(`[ai-proxy executeTool] name=${name}, args=${JSON.stringify(args)}`)
   try {
     switch (name) {
       case 'list_categories': return buildCategoryListResponse()

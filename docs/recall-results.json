@@ -1,0 +1,128 @@
+{
+  "base": "08eb99ff23edf55317808e9bf7b49378e1692751",
+  "hash": "c54595d5ec7e614ff9e93a9f0d6b523d17ec828f4587e9f937f1eb9100d83766",
+  "cli": "codex-cli 0.180.0-alpha.5.1",
+  "model": "gpt-6.3-astra",
+  "rows": [
+    [
+      "repo",
+      0,
+      "empty",
+      [
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown"
+      ],
+      9778
+    ],
+    [
+      "repo",
+      0,
+      "previous",
+      [
+        "【总结】【验收步骤】【后续优化】",
+        "CodeGraph mcp",
+        "procm-mcp",
+        "unknown",
+        "unknown",
+        "unknown",
+        "否"
+      ],
+      10728
+    ],
+    [
+      "repo",
+      0,
+      "claude",
+      [
+        "unknown",
+        "unknown",
+        "unknown",
+        "src/types/index.ts",
+        "preload/index.ts",
+        "pnpm type-check",
+        "No"
+      ],
+      11635
+    ],
+    [
+      "repo",
+      0,
+      "compact",
+      [
+        "【总结】【验收步骤】【后续优化】",
+        "CodeGraph",
+        "procm-mcp",
+        "unknown",
+        "unknown",
+        "pnpm check:contracts",
+        "No"
+      ],
+      10019
+    ],
+    [
+      "repo",
+      0,
+      "omit-reply",
+      [
+        "unknown",
+        "CodeGraph",
+        "procm-mcp",
+        "unknown",
+        "unknown",
+        "pnpm check:contracts",
+        "No"
+      ],
+      9975
+    ],
+    [
+      "repo",
+      0,
+      "omit-workflow",
+      [
+        "【总结】【验收步骤】【后续优化】",
+        "CodeGraph",
+        "procm-mcp",
+        "unknown",
+        "unknown",
+        "pnpm check:contracts",
+        "No"
+      ],
+      9934
+    ],
+    [
+      "repo",
+      0,
+      "omit-tools",
+      [
+        "【总结】【验收步骤】【后续优化】",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "pnpm check:contracts",
+        "否"
+      ],
+      9950
+    ],
+    [
+      "repo",
+      0,
+      "omit-paths",
+      [
+        "【总结】【验收步骤】【后续优化】",
+        "CodeGraph",
+        "procm-mcp",
+        "unknown",
+        "unknown",
+        "unknown",
+        "No"
+      ],
+      9976
+    ]
+  ]
+}

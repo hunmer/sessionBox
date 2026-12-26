@@ -2,6 +2,8 @@ import { ipcMain, dialog } from 'electron'
 import type { Cookie, FileFilter } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import { webviewManager } from '../services/webview-manager'
+import type { SiteDataInfo } from '../../shared/models'
+export type { SiteDataInfo } from '../../shared/models'
 
 export type CookieExportFormat = 'netscape' | 'json' | 'header'
 
@@ -10,15 +12,6 @@ export interface CookieExportResult {
   count: number
   path?: string
   error?: string
-}
-
-export interface SiteDataInfo {
-  origin: string
-  hostname: string
-  cookieCount: number
-  storageBytes: number
-  usageBytes: number
-  quotaBytes: number
 }
 
 const EMPTY_INFO: SiteDataInfo = {

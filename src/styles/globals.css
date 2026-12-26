@@ -204,7 +204,7 @@ img {
   -webkit-drag: none;
 }
 
-/* ====== 标签页进出场动画（plans/002）====== */
+/* ====== 标签页进出场动画 ====== */
 /* 让 width/height 在 0 与 auto 之间可插值，无需猜测 max-width 上限 */
 :root {
   interpolate-size: allow-keywords;
@@ -256,7 +256,7 @@ img {
   }
 }
 
-/* ====== 标签文字折叠动画（plans/004，006 补 margin 抵消间隙）====== */
+/* ====== 标签文字折叠动画 ====== */
 .tab-label-enter-active,
 .tab-label-leave-active {
   transition: max-width 200ms var(--ease-out), opacity 150ms var(--ease-out), margin-left 200ms var(--ease-out);
@@ -275,7 +275,7 @@ img {
   }
 }
 
-/* ====== 标签内部图标/按钮尺寸过渡（plans/006）====== */
+/* ====== 标签内部图标/按钮尺寸过渡 ====== */
 .tab-icon-enter-active,
 .tab-icon-leave-active {
   transition: max-width 150ms var(--ease-out), opacity 150ms var(--ease-out), margin-left 150ms var(--ease-out);
@@ -299,7 +299,11 @@ img {
   .animate-in,
   .animate-out,
   .animate-collapsible-down,
-  .animate-collapsible-up {
+  .animate-collapsible-up,
+  .data-\[state\=open\]\:animate-in,
+  .data-\[state\=closed\]\:animate-out,
+  .data-\[state\=open\]\:animate-collapsible-down,
+  .data-\[state\=closed\]\:animate-collapsible-up {
     animation-duration: 1ms !important;
     animation-delay: 0ms !important;
   }

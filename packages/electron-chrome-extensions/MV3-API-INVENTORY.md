@@ -29,12 +29,6 @@
 | `sidePanel` | 部分实现 | MV3 扩展 worker/page 支持 `setPanelBehavior` / `getPanelBehavior`，配置按当前扩展实例隔离；SessionBox 尚无扩展 side panel UI，点击 action 不会展示面板 |
 | `offscreen` | 未实现 | 没有 offscreen document 生命周期管理 |
 
-## MV3 API 全量目录
-
-以下目录对应官方 API reference 的一级 namespace，作为后续实现和测试的完整范围：
-
-`accessibilityFeatures`、`action`、`alarms`、`bookmarks`、`browsingData`、`commands`、`contentSettings`、`contextMenus`、`cookies`、`declarativeContent`、`declarativeNetRequest`、`desktopCapture`、`devtools`、`downloads`、`enterprise.deviceAttributes`、`enterprise.hardwarePlatform`、`enterprise.networkingAttributes`、`events`、`extension`、`extensionTypes`、`favicon`、`fileBrowserHandler`、`fileSystemProvider`、`fontSettings`、`gcm`、`history`、`i18n`、`identity`、`idle`、`input.ime`、`instanceID`、`management`、`notifications`、`offscreen`、`omnibox`、`pageCapture`、`permissions`、`platformKeys`、`privacy`、`proxy`、`runtime`、`scripting`、`search`、`sessions`、`sidePanel`、`storage`、`system.cpu`、`system.memory`、`system.storage`、`tabCapture`、`tabGroups`、`tabs`、`topSites`、`tts`、`ttsEngine`、`types`、`userScripts`、`vpnProvider`、`wallpaper`、`webAuthenticationProxy`、`webNavigation`、`webRequest`、`windows`。
-
 ## 实现规则
 
 1. API 必须按 `Session` 隔离，不能只用扩展 ID 作为全局键。
@@ -47,4 +41,4 @@
 
 - 资源捕获：`webRequest.onSendHeaders` + `onResponseStarted` + `onErrorOccurred`，结果通过 `runtime.sendMessage` 写入扩展缓存。
 - 视频录制：`scripting.executeScript` 读取扩展内 `catch-script/recorder.js`，注入目标 tab 的 MAIN world。
-- 自动下载：依赖 `downloads.download`，当前仍需后续实现，不能把资源捕获成功误认为下载链路已完成。
+- 自动下载：[`downloads.download` 测试](spec/chrome-downloads-spec.ts)覆盖下载 ID、暂停、恢复和取消。扩展端的自动下载仍需独立验证。

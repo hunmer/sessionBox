@@ -1,15 +1,11 @@
 import { app, shell } from 'electron'
 import { execFileSync } from 'node:child_process'
 import { basename } from 'node:path'
+import type { DefaultBrowserResult } from '../../shared/models'
+export type { DefaultBrowserResult } from '../../shared/models'
 
 const WEB_PROTOCOLS = ['http', 'https'] as const
 const HTML_EXTENSIONS = ['.htm', '.html', '.shtml', '.xht', '.xhtml'] as const
-
-export interface DefaultBrowserResult {
-  isDefault: boolean
-  requiresSystemSelection: boolean
-  openedSystemSettings: boolean
-}
 
 function isPackagedWindows(): boolean {
   return process.platform === 'win32' && app.isPackaged

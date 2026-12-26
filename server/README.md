@@ -37,5 +37,5 @@ pnpm sync-server -- --dir /var/lib/sessionbox-sync --port 9000
 ## 测试
 
 ```bash
-pnpm sync-server-test
+pnpm sync-server:test
 ```

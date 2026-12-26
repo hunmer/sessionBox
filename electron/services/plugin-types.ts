@@ -1,24 +1,5 @@
-/**
- * 插件类型定义（主进程使用）
- * 与 src/types/plugin.ts 保持同步
- */
-
-/** 插件元信息（info.json 内容） */
-export interface PluginInfo {
-  id: string
-  name: string
-  version: string
-  description: string
-  author: {
-    name: string
-    email?: string
-    url?: string
-  }
-  tags?: string[]
-  minAppVersion?: string
-  hasView?: boolean
-  defaultBehavior?: { type: 'browserWindow'; url: string }
-}
+import type { PluginInfo } from '../../shared/models'
+export type { PluginInfo, PluginMeta } from '../../shared/models'
 
 /** 插件运行时实例 */
 export interface PluginInstance {
@@ -31,20 +12,6 @@ export interface PluginInstance {
   storage: import('./plugin-storage').PluginStorage
   /** 清理该插件注册的所有事件监听器 */
   cleanupEvents: () => void
-}
-
-/** 插件列表展示用的元信息 */
-export interface PluginMeta {
-  id: string
-  name: string
-  version: string
-  description: string
-  author: PluginInfo['author']
-  tags: string[]
-  hasView: boolean
-  enabled: boolean
-  iconPath: string
-  defaultBehavior?: PluginInfo['defaultBehavior']
 }
 
 /** 插件上下文 API */

@@ -1,6 +1,7 @@
 const js = require('@eslint/js')
 const tseslint = require('typescript-eslint')
 const pluginVue = require('eslint-plugin-vue')
+const contracts = require('./scripts/contracts/lint.cjs')
 
 module.exports = tseslint.config(
   // 全局忽略
@@ -77,6 +78,8 @@ module.exports = tseslint.config(
       }
     }
   },
+
+  ...contracts,
 
   // 自定义规则：代码行数限制
   {

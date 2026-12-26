@@ -5,15 +5,8 @@ import { app, type CookiesSetDetails, type Session } from 'electron'
 import { isGoogleLoginHost } from './external-auth-domains'
 import { parseWindowsProcessIds, windowsProcessTreeKillArgs } from './external-auth-process'
 
-export type ExternalAuthBrowser = 'chrome' | 'edge'
-
-export interface ExternalAuthResult {
-  ok: boolean
-  pending?: boolean
-  cookieCount?: number
-  finalUrl?: string
-  error?: string
-}
+import type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
+export type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
 
 interface DevToolsVersion {
   Browser?: string

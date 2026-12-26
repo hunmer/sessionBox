@@ -18,5 +18,5 @@
       "@/*": ["src/*"]
     }
   },
-  "include": ["src/**/*", "src/**/*.vue"]
+  "include": ["shared/**/*.ts", "preload/**/*.ts", "src/**/*", "src/**/*.vue"]
 }

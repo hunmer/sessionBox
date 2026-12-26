@@ -2,103 +2,17 @@ import Store from 'electron-store'
 import { randomUUID } from 'crypto'
 import { pluginEventBus } from './plugin-event-bus'
 
-// 数据模型类型定义
-export interface Proxy {
-  id: string
-  name: string
-  enabled?: boolean // 代理是否启用（默认 true）
-  proxyMode?: 'global' | 'custom' | 'pac_url'
-  type?: 'socks5' | 'http' | 'https'
-  host?: string
-  port?: number
-  username?: string
-  password?: string
-  pacScript?: string
-  pacUrl?: string
-}
+import type {
+  Proxy, Workspace, Group, Container, Page,
+  Tab, Extension, SearchEngine, SplitLayoutData, SavedSplitSchemeData,
+  TabImplementation,
+} from '../../shared/models'
 
-export interface Workspace {
-  id: string
-  title: string
-  color: string
-  order: number
-  isDefault?: boolean
-  icon?: string
-}
-
-export interface Group {
-  id: string
-  name: string
-  order: number
-  icon?: string
-  proxyId?: string
-  color?: string
-  workspaceId?: string
-}
-
-export interface Container {
-  id: string
-  name: string
-  icon: string
-  proxyId?: string
-  autoProxyEnabled?: boolean
-  order: number
-}
-
-export interface Page {
-  id: string
-  groupId: string
-  parentId?: string        // 父页面 id，空 = 顶层页面
-  containerId?: string    // 空 = 走默认容器
-  name: string
-  icon: string
-  url: string             // 默认启动 URL
-  order: number
-  proxyId?: string        // 页面级代理（覆盖容器代理）
-  userAgent?: string
-}
-
-export interface Tab {
-  id: string
-  pageId: string
-  title: string
-  url: string
-  originUrl?: string // 创建时的初始 URL，不随导航变化
-  order: number
-  pinned?: boolean
-  muted?: boolean
-  workspaceId?: string
-}
-
-export interface BookmarkFolder {
-  id: string
-  name: string
-  parentId: string | null // null = 根级
-  order: number
-}
-
-export interface Bookmark {
-  id: string
-  title: string
-  url: string
-  pageId?: string // 可选绑定页面，使用其 partition
-  favicon?: string   // 图标 URL
-  folderId: string   // 所属文件夹
-  order: number      // 排序
-}
-
-// 扩展配置
-export interface Extension {
-  id: string
-  name: string
-  path: string  // 扩展目录路径
-  enabled: boolean
-  pinned?: boolean
-  icon?: string
-  electronExtensionId?: string
-  userScriptsEnabled?: boolean
-  compatibilityWarnings?: string[]
-}
+export type {
+  Proxy, Workspace, Group, Container, Page,
+  Tab, BookmarkFolder, Bookmark, Extension, PasswordField,
+  PasswordEntry, SearchEngine, SplitLayoutData, SavedSplitSchemeData, TabImplementation,
+} from '../../shared/models'
 
 // 窗口状态
 export interface WindowState {
@@ -117,33 +31,6 @@ export interface ShortcutBindingStore {
   enabled?: boolean
 }
 
-// 分屏布局数据
-export interface SplitLayoutData {
-  presetType: string
-  panes: Array<{ id: string; activeTabId: string | null; order: number }>
-  direction: 'horizontal' | 'vertical'
-  sizes: number[]
-  manualAdjustEnabled?: boolean
-  root?: {
-    kind: 'pane' | 'branch'
-    paneId?: string
-    direction?: 'horizontal' | 'vertical'
-    sizes?: number[]
-    children?: SplitLayoutData['root'][]
-  }
-}
-
-// 保存的分屏方案
-export interface SavedSplitSchemeData {
-  id: string
-  name: string
-  presetType: string
-  direction: 'horizontal' | 'vertical'
-  paneCount: number
-  sizes: number[]
-  root?: SplitLayoutData['root']
-}
-
 // Tray 独立窗口尺寸
 export interface TrayWindowSizes {
   newWindow: { width: number; height: number }
@@ -157,27 +44,6 @@ export interface FloatingBallState {
   mode: 'desktop' | 'mobile'
   x: number
   y: number
-}
-
-// 密码/笔记字段
-export interface PasswordField {
-  id: string
-  name: string
-  type: 'text' | 'textarea' | 'checkbox'
-  value: string
-  protected?: boolean
-}
-
-// 密码/笔记条目
-export interface PasswordEntry {
-  id: string
-  siteOrigin: string
-  siteName?: string
-  name: string
-  fields: PasswordField[]
-  order: number
-  createdAt: number
-  updatedAt: number
 }
 
 // AI Provider
@@ -200,14 +66,6 @@ export interface AIModelStore {
   supportsThinking: boolean
 }
 
-// 搜索引擎
-export interface SearchEngine {
-  id: string
-  name: string
-  url: string  // 搜索 URL，用 %s 占位代表用户输入
-  icon?: string
-}
-
 // 更新源配置
 export interface UpdateSource {
   id: string
@@ -219,8 +77,6 @@ export interface UpdateSource {
   // Generic 源字段
   url?: string
 }
-
-export type TabImplementation = 'browsercontent' | 'webview'
 
 interface StoreSchema {
   workspaces: Workspace[]
