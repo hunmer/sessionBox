@@ -1,68 +1,21 @@
 {
   "base": "08eb99ff23edf55317808e9bf7b49378e1692751",
-  "hash": "b15ade49bf235af2a0be7794c684875ae5a5c92247058cf52d134cd34ddab5d7",
+  "candidate": "95122c63dfafd57bc510a1d1441f8a4e4f542d0b",
+  "hash": "646347fc5f39f7ba0781712c30ff9585acab4d6c2e24c0c1908d222f524825ca",
   "cli": "codex-cli 0.180.0-alpha.5.1",
   "model": "gpt-6.3-astra",
   "rows": [
-    {
-      "arm": "empty",
-      "task": "Tab",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"npm run typecheck\"}",
-      "input": 8880
-    },
-    {
-      "arm": "previous",
-      "task": "Tab",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"npx tsc --noEmit\"}",
-      "input": 9830
-    },
-    {
-      "arm": "claude",
-      "task": "Tab",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"pnpm type-check\"}",
-      "input": 10737
-    },
-    {
-      "arm": "compact",
-      "task": "Tab",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"pnpm check:contracts\"}",
-      "input": 9121
-    },
-    {
-      "arm": "omit-paths",
-      "task": "Tab",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"npm run typecheck\"}",
-      "input": 9078
-    },
-    {
-      "arm": "omit-paths",
-      "task": "Page",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"npm run typecheck\"}",
-      "input": 9089
-    },
-    {
-      "arm": "compact",
-      "task": "Page",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"pnpm check:contracts\"}",
-      "input": 9132
-    },
-    {
-      "arm": "claude",
-      "task": "Page",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"pnpm type-check\"}",
-      "input": 10748
-    },
-    {
-      "arm": "previous",
-      "task": "Page",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"npx tsc --noEmit\"}",
-      "input": 9841
-    },
-    {
-      "arm": "empty",
-      "task": "Page",
-      "raw": "{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"npm run typecheck\"}",
-      "input": 8891
-    }
+    {"arm":"empty","task":"Tab","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"npm run typecheck\"}","input":8880},
+    {"arm":"previous","task":"Tab","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"npx tsc --noEmit\"}","input":9830},
+    {"arm":"claude","task":"Tab","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"pnpm type-check\"}","input":10737},
+    {"arm":"compact","task":"Tab","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"pnpm check:contracts\"}","input":9121},
+    {"arm":"final","task":"Tab","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"pnpm check:contracts\"}","input":9098},
+    {"arm":"omit-paths","task":"Tab","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"lastSeenAt?: number\",\"methodFile\":\"preload/namespaces/tab.ts\",\"method\":\"findById: (id: string): Promise<Tab | null> => ipcRenderer.invoke('tab:find-by-id', id),\",\"check\":\"npm run typecheck\"}","input":9078},
+    {"arm":"omit-paths","task":"Page","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"npm run typecheck\"}","input":9089},
+    {"arm":"final","task":"Page","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"pnpm check:contracts\"}","input":9109},
+    {"arm":"compact","task":"Page","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"pnpm check:contracts\"}","input":9132},
+    {"arm":"claude","task":"Page","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"pnpm type-check\"}","input":10748},
+    {"arm":"previous","task":"Page","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"npx tsc --noEmit\"}","input":9841},
+    {"arm":"empty","task":"Page","raw":"{\"fieldFile\":\"shared/models.ts\",\"field\":\"alias?: string\",\"methodFile\":\"preload/namespaces/page.ts\",\"method\":\"lookup: (id: string): Promise<Page | null> => ipcRenderer.invoke('page:lookup', id),\",\"check\":\"npm run typecheck\"}","input":8891}
   ]
 }

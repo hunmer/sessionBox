@@ -42,6 +42,8 @@ pnpm build
 pnpm pack
 ```
 
+Node 24 下运行 `pnpm test:node` 执行无界面测试，`pnpm test` 另跑 Electron 菜单测试。参见[指令审计与对照实验](docs/context-audit.md)。
+
 ## 项目结构
 
 ```

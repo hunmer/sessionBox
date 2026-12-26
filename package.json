@@ -20,6 +20,7 @@
     "test:mutations": "node scripts/mutations.mjs",
     "audit:context": "node scripts/context-audit.mjs",
     "eval:context": "node scripts/context-eval.mjs && node scripts/context-eval.mjs --recall && node scripts/edit-eval.mjs",
+    "eval:context:live": "node scripts/context-eval.mjs --run && node scripts/context-eval.mjs --recall --run && node scripts/edit-eval.mjs --run",
     "preview": "electron-vite preview",
     "pack": "node scripts/build-production.js local",
     "pack:release": "node scripts/build-production.js release",

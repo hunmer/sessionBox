@@ -1,18 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import ts from 'typescript'
+import { evaluate, read, repoArms } from './eval-runner.mjs'
 
-const base = '08eb99ff23edf55317808e9bf7b49378e1692751'
-const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim()
-const old = path => execFileSync('git', ['show', base + ':' + path], { encoding: 'utf8' }).trim()
-const results = 'docs/edit-results.json'
-const compact = read('AGENTS.md')
-const contexts = { empty: '', previous: old('AGENTS.md'), claude: old('CLAUDE.md'),
-  compact, 'omit-paths': compact.split('\n\n').slice(0, -1).join('\n\n') }
+const contexts = { ...repoArms, 'omit-paths': repoArms.compact.split('\n\n').slice(0, -1).join('\n\n') }
 const models = 'shared/models.ts'
 const tasks = [
   ['Tab', 'lastSeenAt', 'number', 'findById', 'tab:find-by-id'],
@@ -39,27 +29,6 @@ const trials = tasks.flatMap((task, i) => {
     '<notes>', context, '</notes>', task.ticket,
   ].join('\n') }))
 })
-const hash = createHash('sha256').update(JSON.stringify(trials)).digest('hex')
-if (process.argv.includes('--run')) {
-  const cwd = mkdtempSync(join(tmpdir(), 'sessionbox-edit-'))
-  try {
-    const cli = execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim()
-    const model = process.env.EVAL_MODEL || 'gpt-6.3-astra'
-    const rows = trials.map(({ arm, task, prompt }) => {
-      console.log(task.type, arm)
-      const events = execFileSync('codex', ['exec', '--json', '--ignore-user-config', '--no-read-memories',
-        '--no-subagents', '--ephemeral', '--skip-git-repo-check', '--web-search', 'disabled',
-        '--disable', 'shell_tool', '--disable', 'apps', '-c', 'project_doc_max_bytes=0',
-        '-s', 'read-only', '-m', model, '-'], { input: prompt, cwd, encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'], timeout: 60000 }).trim().split(/\r?\n/).map(s => JSON.parse(s))
-      const items = events.filter(e => e.type === 'item.completed').map(e => e.item)
-      assert.ok(items.every(item => ['agent_message', 'reasoning'].includes(item.type)))
-      return { arm, task: task.type, raw: items.at(-1).text,
-        input: events.find(e => e.type === 'turn.completed').usage.input_tokens }
-    })
-    writeFileSync(results, JSON.stringify({ base, hash, cli, model, rows }, null, 2) + '\n')
-  } finally { rmdirSync(cwd) }
-}
 
 // 模型文本只交给内存编译器，文件名只作比较，验证命令只计分。
 function compiles({ type, field, kind, method, channel, declaration }, patch) {
@@ -92,9 +61,7 @@ function compiles({ type, field, kind, method, channel, declaration }, patch) {
   }
   return forwardsId(source)
 }
-const data = JSON.parse(read(results))
-assert.equal(data.hash, hash, '实验输入已变化，旧结果不再适用')
-assert.equal(data.rows.length, trials.length)
+const data = evaluate('docs/edit-results.json', trials)
 const scores = {}
 for (const [i, { task, arm }] of trials.entries()) {
   const { raw, task: name, arm: variant } = data.rows[i]

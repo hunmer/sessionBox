@@ -4,4 +4,4 @@
 
 Windows 用 PowerShell 7，路径加双引号。查代码先 CodeGraph，再用 rg。用户提到且缺文档的第三方包查官方资料。默认不用真实浏览器。改服务后用 procm-mcp 管理单实例重启，核对旧进程、端口和日志。
 
-跨进程模型改 shared/models.ts。桥接方法在 preload/namespaces/，由 preload/index.ts 聚合。运行 pnpm check:contracts 验证类型、IPC、Vue 和行为。
+跨进程改动运行 `pnpm check:contracts`。

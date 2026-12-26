@@ -1,25 +1,19 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { load } from './contracts/load.mjs'
+import { compact, evaluate, old, repoArms } from './eval-runner.mjs'
 
-const base = '08eb99ff23edf55317808e9bf7b49378e1692751'
-const old = path => execFileSync('git', ['show', base + ':' + path], { encoding: 'utf8' }).trim()
-const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim()
 const recall = process.argv.includes('--recall')
 const file = recall ? 'docs/recall-results.json' : 'docs/context-results.json'
 const agent = 'src/lib/agent/system-prompt.ts'
-const repo = read('AGENTS.md')
-const app = load(agent).BROWSER_AGENT_SYSTEM_PROMPT.replaceAll('\r\n', '\n')
+const repo = repoArms.compact
+const app = compact(agent).split('`')[1]
+const finalApp = load(agent).BROWSER_AGENT_SYSTEM_PROMPT.replaceAll('\r\n', '\n')
 const remove = (s, sep, n) => s.split(sep).filter((_, i) => i !== n).join(sep)
 const arms = {
-  repo: { empty: '', previous: old('AGENTS.md'), claude: old('CLAUDE.md'), compact: repo,
+  repo: { ...repoArms,
     ...Object.fromEntries(['reply', 'workflow', 'tools', 'paths'].map((name, i) =>
       ['omit-' + name, remove(repo, '\n\n', i)])) },
-  app: { empty: '', previous: old(agent).split('`')[1], compact: app,
+  app: { empty: '', previous: old(agent).split('`')[1], compact: app, final: finalApp,
     'omit-routing': remove(app, '\n', 1), 'omit-consent': remove(app, '\n', 2),
     'omit-result': remove(app, '\n', 3) },
 }
@@ -91,36 +85,7 @@ for (const [role, variants] of Object.entries(arms)) {
     }
   }
 }
-const hash = createHash('sha256').update(JSON.stringify(trials)).digest('hex')
-
-function sample(cwd, prompt, model) {
-  const lines = execFileSync('codex', ['exec', '--json', '--ignore-user-config', '--no-read-memories',
-    '--no-subagents', '--ephemeral', '--skip-git-repo-check', '--web-search', 'disabled',
-    '-c', 'project_doc_max_bytes=0', '-s', 'read-only', '-m', model, '-'], {
-    cwd, input: prompt, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 90000,
-  }).trim().split(/\r?\n/).map(line => JSON.parse(line))
-  const items = lines.filter(event => event.type === 'item.completed').map(event => event.item)
-  assert.ok(items.every(item => ['agent_message', 'reasoning'].includes(item.type)), '非独立样本，有工具调用')
-  const answer = JSON.parse(items.at(-1).text)
-  return [answer, lines.find(event => event.type === 'turn.completed').usage.input_tokens]
-}
-
-if (process.argv.includes('--run')) {
-  const cwd = mkdtempSync(join(tmpdir(), 'sessionbox-context-'))
-  try {
-    const cli = execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim()
-    const model = process.env.EVAL_MODEL || 'gpt-6.3-astra'
-    const rows = trials.map(({ role, round, arm, prompt }) => {
-      console.log(role, round, arm)
-      return [role, round, arm, ...sample(cwd, prompt, model)]
-    })
-    writeFileSync(file, JSON.stringify({ base, hash, cli, model, rows }, null, 2) + '\n')
-  } finally { rmdirSync(cwd) }
-}
-
-const data = JSON.parse(read(file))
-assert.equal(data.hash, hash, '实验输入已变化，旧结果不再适用')
-assert.equal(data.rows.length, trials.length)
+const data = evaluate(file, trials)
 const summary = {}
 const empty = {}
 for (const [role, round, arm, , tokens] of data.rows) {
