@@ -1,4 +1,4 @@
-import { BrowserWindow, clipboard, dialog, Menu } from 'electron'
+import { BrowserWindow, clipboard, Menu } from 'electron'
 import type { Session } from 'electron'
 import type { ViewEntry } from './types'
 import type { BaseTabView } from './tab-view'
@@ -11,15 +11,6 @@ import { isExternalDownloaderReady, launchExternalDownload } from '../external-d
 import { trackDownload } from '../system-downloads'
 import { resolveDownloadPath } from '../download-path'
 import { join } from 'path'
-
-// 弹窗被拒后 Midjourney 会在原标签继续 Google 登录，再转发弹窗会启动第二次授权。
-function usesMidjourneyLoginRedirect(source: string, target: URL): boolean {
-  return source.startsWith('https://www.midjourney.com/')
-    && target.origin === 'https://www.midjourney.com'
-    && target.pathname === '/__/auth/handler'
-    && target.searchParams.get('authType') === 'signInViaPopup'
-    && target.searchParams.get('providerId') === 'google.com'
-}
 
 export function setupEventForwarding(
   tabId: string,
@@ -61,14 +52,11 @@ export function setupEventForwarding(
 
   wc.setWindowOpenHandler(({ url, disposition, frameName }) => {
     const entry = views.get(tabId)
-    const target = URL.parse(url)
-    const useRedirect = target && usesMidjourneyLoginRedirect(wc.getURL(), target)
-    const accepted = isWebUrl(url) && !!entry && canSend() && !useRedirect && allowLoginNavigation(url, true)
+    const accepted = isWebUrl(url) && !!entry && canSend()
     console.log('[WebviewManager] window open requested', {
       tabId,
       pageId: entry?.pageId ?? null,
-      origin: target?.origin,
-      useRedirect,
+      origin: URL.parse(url)?.origin,
       disposition,
       frameName,
       accepted
@@ -101,38 +89,13 @@ export function setupEventForwarding(
     // })
   })
 
-  // 保留 SessionBox 原始导航（包括 POST），不在异步弹窗结束后重放授权 URL。
-  let continueInTab = false
-  function allowLoginNavigation(url: string, popup = false): boolean {
-    if (!canSend() || !wc.getURL().startsWith('https://www.midjourney.com/')) return true
-    const target = URL.parse(url)
-    if (!target || target.protocol !== 'https:') return true
-    const handler = target.origin === 'https://www.midjourney.com'
-      && target.pathname === '/__/auth/handler'
-      && target.searchParams.get('providerId') === 'google.com'
-      && target.searchParams.get('authType') === 'signInViaRedirect'
-    const google = isGoogleAuthUrl(url)
-    if (!handler && !google) return true
-    if (!popup && google && continueInTab) return true
-    const choice = dialog.showMessageBoxSync(win, {
-      type: 'question',
-      title: 'Midjourney 登录',
-      message: '使用 Chrome 登录 Midjourney？',
-      detail: 'Chrome 将从 Midjourney 网站开始登录。完成后关闭登录窗口，回到此标签同步。',
-      buttons: ['使用 Chrome', '继续在 SessionBox 登录', '取消'],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true
-    })
-    if (!popup) continueInTab = choice === 1
-    if (choice === 0 && canSend()) win.webContents.send('on:tab:chrome-login', tabId)
-    return choice === 1
-  }
-  function beforeNavigation(event: { isMainFrame: boolean; preventDefault(): void }, url: string) {
-    if (!isWebUrl(url) || (event.isMainFrame && !allowLoginNavigation(url))) event.preventDefault()
-  }
-  wc.on('will-navigate', beforeNavigation)
-  wc.on('will-redirect', beforeNavigation)
+  wc.on('will-navigate', (event, url) => {
+    if (!isWebUrl(url)) event.preventDefault()
+  })
+
+  wc.on('will-redirect', (event, url) => {
+    if (!isWebUrl(url)) event.preventDefault()
+  })
 
   wc.on('page-title-updated', (_event, title) => {
     if (canSend()) win.webContents.send('on:tab:title-updated', tabId, title)
@@ -178,7 +141,6 @@ export function setupEventForwarding(
   })
 
   wc.on('did-navigate', (_event, url) => {
-    if (URL.parse(url)?.pathname !== '/__/auth/handler') continueInTab = false
     const entry = views.get(tabId)
     if (entry && !isGoogleAuthUrl(url)) entry.lastNonAuthUrl = url
     pluginEventBus.emit('tab:navigated', { tabId, url })

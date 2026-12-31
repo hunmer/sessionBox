@@ -56,7 +56,6 @@ interface TabStoreContext {
   activeTabId: Ref<string | null>
   tabGroupFilterId: Ref<string | null>
   navStates: Ref<Map<string, NavState>>
-  chromeLoginTabs: Ref<Set<string>>
   favicons: Ref<Map<string, string>>
   faviconVersions: Ref<Map<string, number>>
   frozenTabIds: Ref<Set<string>>
@@ -102,6 +101,7 @@ function findPageInActiveWorkspace(): string | null {
   const workspaceStore = useWorkspaceStore()
   const activeId = workspaceStore.activeWorkspaceId
   const page = pageStore.pages.find((p) => {
+    if (p.containerId && containerStore.getContainer(p.containerId)?.type === 'chrome') return false
     const group = containerStore.getGroup(p.groupId)
     return (group?.workspaceId || '__default__') === activeId
   })
@@ -114,7 +114,6 @@ function cleanupTabState(
 ) {
   ctx.tabs.value = ctx.tabs.value.filter((t) => t.id !== tabId)
   ctx.navStates.value.delete(tabId)
-  ctx.chromeLoginTabs.value.delete(tabId)
   ctx.favicons.value.delete(tabId)
   ctx.proxyInfos.value.delete(tabId)
   ctx.zoomLevels.value.delete(tabId)
@@ -139,7 +138,7 @@ const SECOND_LEVEL_SUFFIXES = new Set([
  * www.douyin.com / mail.google.com / bbc.co.uk -> douyin / google / bbc；IP/localhost 原样保留
  */
 function getSiteGroupName(url: string): string {
-  let host = ''
+  let host: string
   try {
     host = url ? new URL(url).hostname : ''
   } catch {
@@ -239,9 +238,11 @@ function buildGroupedTabsNoInternal(tabs: Tab[], mode: TabGroupMode): GroupedTab
 
 async function activateCreatedTab(
   ctx: TabStoreContext,
-  tabId: string,
+  tab: Tab,
   targetPaneId?: string | null
 ) {
+  const tabId = tab.id
+  if (tab.opensInChrome) return api.tab.switch(tabId)
   const { useSplitStore } = await import('./split')
   const splitStore = useSplitStore()
   if (splitStore.isSplitActive) {
@@ -257,7 +258,7 @@ async function createTabAction(
   targetPaneId?: string | null
 ) {
   const tab = await api.tab.create(pageId)
-  await activateCreatedTab(ctx, tab.id, targetPaneId)
+  await activateCreatedTab(ctx, tab, targetPaneId)
   return tab
 }
 
@@ -275,7 +276,7 @@ async function createTabForSiteAction(
     if (existingIndex !== -1) ctx.tabs.value[existingIndex] = tab
   }
   await nextTick()
-  await activateCreatedTab(ctx, tab.id, targetPaneId)
+  await activateCreatedTab(ctx, tab, targetPaneId)
   return tab
 }
 
@@ -287,7 +288,7 @@ async function createTabWithUrlAction(
   lastNonAuthUrl?: string
 ) {
   const tab = await api.tab.create(pageId, url, undefined, undefined, lastNonAuthUrl)
-  await activateCreatedTab(ctx, tab.id, targetPaneId)
+  await activateCreatedTab(ctx, tab, targetPaneId)
   return tab
 }
 
@@ -299,7 +300,7 @@ async function createTabInDefaultSessionAction(
 ) {
   const tab = await api.tab.create(null, url, '', useWorkspaceStore().activeWorkspaceId)
   await nextTick()
-  await activateCreatedTab(ctx, tab.id, targetPaneId)
+  await activateCreatedTab(ctx, tab, targetPaneId)
   return tab
 }
 
@@ -323,8 +324,10 @@ async function activateNextTabAfterClose(
     return
   }
 
-  if (nextWorkspaceTabId && ctx.workspaceTabs.value.some((t) => t.id === nextWorkspaceTabId)) {
-    await switchTab(ctx, nextWorkspaceTabId)
+  const next = ctx.workspaceTabs.value.find(t => !t.opensInChrome && t.id === nextWorkspaceTabId)
+    ?? ctx.workspaceTabs.value.find(t => !t.opensInChrome)
+  if (next) {
+    await switchTab(ctx, next.id)
   } else {
     ctx.activeTabId.value = null
     await api.tab.switch('')
@@ -428,6 +431,7 @@ async function closeRightTabsAction(ctx: TabStoreContext, anchorTabId: string) {
 }
 
 async function switchTab(ctx: TabStoreContext, tabId: string) {
+  if (ctx.tabsById.value.get(tabId)?.opensInChrome) return api.tab.switch(tabId)
   const { useSplitStore } = await import('./split')
   const splitStore = useSplitStore()
   if (splitStore.isSplitActive) {
@@ -526,7 +530,7 @@ async function openExternalUrlInContainerAction(
   const resolvedContainerId = containerId || containerStore.defaultContainerId
   const tab = await api.tab.create(null, url, resolvedContainerId, targetWorkspaceId)
   await nextTick()
-  await activateCreatedTab(ctx, tab.id)
+  await activateCreatedTab(ctx, tab)
 }
 
 async function createExtensionTabAction(
@@ -538,7 +542,7 @@ async function createExtensionTabAction(
   const workspaceId = useWorkspaceStore().activeWorkspaceId
   const tab = await api.tab.create(null, url, containerId, workspaceId)
   await nextTick()
-  if (active) await activateCreatedTab(ctx, tab.id)
+  if (active) await activateCreatedTab(ctx, tab)
   return tab
 }
 
@@ -618,7 +622,6 @@ function registerMetadataListeners(ctx: TabStoreContext) {
   api.on('tab:url-updated', (tabId: unknown, url: unknown) => {
     const t = ctx.tabsById.value.get(tabId as string)
     if (t) {
-      if (!String(url).startsWith('https://www.midjourney.com/')) ctx.chromeLoginTabs.value.delete(t.id)
       t.url = url as string
       api.tab.update(tabId as string, { url: url as string })
       useHistoryStore().addHistory(url as string, t.title)
@@ -732,14 +735,11 @@ async function initAction(ctx: TabStoreContext) {
   if (ctx.tabs.value.length > 0) {
     await api.tab.restoreAll()
     const savedActiveId = localStorage.getItem(ACTIVE_TAB_KEY)
-    const targetTab = savedActiveId
-      ? ctx.workspaceTabs.value.find((t) => t.id === savedActiveId)
-      : null
+    const targetTab = ctx.workspaceTabs.value.find(t => !t.opensInChrome && t.id === savedActiveId)
+      ?? ctx.workspaceTabs.value.find(t => !t.opensInChrome)
 
     if (targetTab) {
       await switchTab(ctx, targetTab.id)
-    } else if (ctx.workspaceTabs.value.length > 0) {
-      await switchTab(ctx, ctx.workspaceTabs.value[0].id)
     } else {
       ctx.activeTabId.value = null
       await api.tab.switch('')
@@ -757,7 +757,6 @@ export const useTabStore = defineStore('tab', () => {
   const activeTabId = ref<string | null>(null)
   const tabGroupFilterId = ref<string | null>(null)
   const navStates = ref<Map<string, NavState>>(new Map())
-  const chromeLoginTabs = ref(new Set<string>())
   const favicons = ref<Map<string, string>>(new Map())
   const faviconVersions = ref<Map<string, number>>(new Map())
   const frozenTabIds = ref<Set<string>>(new Set())
@@ -872,7 +871,7 @@ export const useTabStore = defineStore('tab', () => {
 
   // -- Context（传给提取出的外部函数）--
   const ctx: TabStoreContext = {
-    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, chromeLoginTabs, favicons, faviconVersions,
+    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions,
     frozenTabIds, closingTabIds, proxyInfos, mutedSites, zoomLevels, pendingExternalUrl,
     recentlyClosedTabs, sortedTabs, workspaceTabs, listenersReady, restoreReady
   }
@@ -964,8 +963,9 @@ export const useTabStore = defineStore('tab', () => {
   watch(() => useWorkspaceStore().activeWorkspaceId, () => {
     if (tabs.value.length === 0) return
     if (workspaceTabs.value.some((t) => t.id === activeTabId.value)) return
-    if (workspaceTabs.value.length > 0) {
-      switchTab_(workspaceTabs.value[0].id)
+    const first = workspaceTabs.value.find(t => !t.opensInChrome)
+    if (first) {
+      switchTab_(first.id)
     } else {
       activeTabId.value = null
       api.tab.switch('')
@@ -973,7 +973,7 @@ export const useTabStore = defineStore('tab', () => {
   })
 
   return {
-    tabs, activeTabId, tabGroupFilterId, navStates, chromeLoginTabs, favicons, faviconVersions, frozenTabIds, closingTabIds,
+    tabs, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions, frozenTabIds, closingTabIds,
     sortedTabs, workspaceTabs, groupedWorkspaceTabs, activeTab, activeNavState, activeProxyInfo,
     isInternalPage, internalPagePath, tabLayout, toggleLayout, setTabLayout, bookmarkBarVisible, toggleBookmarkBar,
     tabPageLabelVisible, toggleTabPageLabel,

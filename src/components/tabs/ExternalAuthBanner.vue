@@ -3,14 +3,13 @@ import { ref } from 'vue'
 import { ExternalLink, Loader2, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { useNotification } from '@/composables/useNotification'
-import { useTabStore } from '@/stores/tab'
 import type { ExternalAuthBrowser } from '../../../preload'
 
 const props = defineProps<{ tabId: string }>()
 const emit = defineEmits<{ dismiss: [] }>()
 const notify = useNotification()
 const syncing = ref<ExternalAuthBrowser | null>(null)
-const pendingBrowser = ref<ExternalAuthBrowser | null>(useTabStore().chromeLoginTabs.has(props.tabId) ? 'chrome' : null)
+const pendingBrowser = ref<ExternalAuthBrowser | null>(null)
 
 async function start(browser: ExternalAuthBrowser) {
   if (syncing.value) return
@@ -18,21 +17,15 @@ async function start(browser: ExternalAuthBrowser) {
   const phase = pendingBrowser.value === browser ? 'complete' : 'start'
   const operationId = crypto.randomUUID()
   console.info('[ExternalAuth]', { event: 'renderer-invoke', operationId, tabId: props.tabId, browser, phase })
-  const loadingId = notify.loading(phase === 'complete' ? '正在同步并检查登录状态...' : '正在启动外部浏览器...')
+  const loadingId = notify.loading(phase === 'complete' ? '正在同步登录结果...' : '正在启动外部浏览器...')
   try {
     const result = await window.api.tab.syncExternalAuth(props.tabId, browser, phase, operationId)
-    console.info('[ExternalAuth]', { event: 'renderer-result', operationId, ok: result.ok, loginStatus: result.loginStatus })
+    console.info('[ExternalAuth]', { event: 'renderer-result', operationId, ok: result.ok })
     if (result.ok && result.pending) {
       pendingBrowser.value = browser
       notify.info('请在外部浏览器完成登录并关闭窗口，然后同步登录结果')
     } else if (result.ok) {
-      if (result.loginStatus === 'signed-in') {
-        notify.success('Midjourney 页面显示已登录')
-      } else if (result.loginStatus === 'signed-out') {
-        notify.error({ title: 'Midjourney 仍显示未登录', description: '已写入站点 Cookie，但页面仍显示登录入口。' })
-      } else {
-        notify.info(`已写入 ${result.cookieCount || 0} 条站点 Cookie，无法确认登录状态，请查看页面`)
-      }
+      notify.info(`已写入 ${result.cookieCount || 0} 条站点 Cookie，请在页面确认登录状态`)
       emit('dismiss')
     } else {
       notify.error({ title: '外部登录同步失败', description: result.error })

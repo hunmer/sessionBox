@@ -2,18 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { parseWindowsProcessIds, windowsProcessTreeKillArgs } from './external-auth-process.ts'
-import { isGoogleLoginHost, midjourneyLoginPage } from './external-auth-domains.ts'
+import { isGoogleLoginHost } from './external-auth-domains.ts'
 
-test('Midjourney starts and resumes on the site instead of replaying the OAuth handler', () => {
-  const callback = 'https://www.midjourney.com/__/auth/handler?state=test'
-  const google = 'https://accounts.google.com/v3/signin/identifier?redirect_uri=' + encodeURIComponent(callback)
-  const page = 'https://www.midjourney.com/imagine'
-  assert.equal(midjourneyLoginPage(callback), page)
-  assert.equal(midjourneyLoginPage('https://www.midjourney.com/auth/signin'), page)
-  assert.equal(midjourneyLoginPage(google, callback, page), page)
-  assert.equal(midjourneyLoginPage(google, callback, 'https://example.org'), 'https://www.midjourney.com/')
-  assert.equal(midjourneyLoginPage(google, page), page)
-  assert.equal(midjourneyLoginPage('https://accounts.google.com/?redirect_uri=https://example.org', page), undefined)
+test('OAuth sites use the generic login path without a site-specific start URL', async () => {
+  const domains = await import('./external-auth-domains.ts')
+  assert.deepEqual(Object.keys(domains), ['isGoogleLoginHost'])
+  assert.equal(isGoogleLoginHost('accounts.google.com.example.test'), false)
 })
 
 test('Windows terminates the complete dedicated browser process tree', () => {

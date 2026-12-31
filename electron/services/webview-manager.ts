@@ -1,4 +1,5 @@
 import { BrowserWindow, WebContentsView, webContents } from 'electron'
+import { openChromeContainer } from './chrome-container'
 import { ensureExtensionsLoadedForContainer, getExtensionsForContainer } from './extensions'
 import { getPageById, getContainerById, getGroupById, getProxyById, getZoomPreference, getTabImplementation, type Proxy, type TabImplementation } from './store'
 import { applyProxyToSession } from './proxy'
@@ -422,9 +423,10 @@ class WebviewManager {
 
   }
 
-  registerPendingView(tabId: string, pageId: string, containerId: string, url: string, lastNonAuthUrl?: string): void {
+  registerPendingView(tabId: string, pageId: string, containerId: string, url: string, lastNonAuthUrl?: string, chrome?: boolean): void {
     if (url.startsWith('sessionbox://')) return
-    this.pendingViews.set(tabId, { url, pageId, containerId, lastNonAuthUrl })
+    const external = chrome ?? (!!containerId && getContainerById(containerId)?.type === 'chrome')
+    this.pendingViews.set(tabId, { url, pageId, containerId, lastNonAuthUrl, chrome: external })
   }
 
   async waitForWebContents(tabId: string, timeoutMs = 10_000): Promise<Electron.WebContents> {
@@ -483,6 +485,7 @@ class WebviewManager {
 
     if (this.pendingViews.has(tabId)) {
       const pending = this.pendingViews.get(tabId)!
+      if (pending.chrome) return null
       this.pendingViews.delete(tabId)
       this.createView(tabId, pending.pageId, pending.url, pending.containerId || undefined, pending.lastNonAuthUrl)
       return this.views.get(tabId) ?? null
@@ -554,8 +557,19 @@ class WebviewManager {
 
   // ====== 视图切换与布局 ======
 
+  private openChromeShortcut(shortcut: PendingViewInfo, url: string): void {
+    // 页面可以重新绑定，禁止回退到旧容器或用户的默认 Chrome 配置。
+    const id = shortcut.pageId ? getPageById(shortcut.pageId)?.containerId : shortcut.containerId
+    if (id && getContainerById(id)?.type === 'chrome') openChromeContainer(id, url)
+  }
+
   switchView(tabId: string): void {
     if (!this.mainWindow) return
+    const shortcut = this.pendingViews.get(tabId)
+    if (shortcut?.chrome) {
+      this.openChromeShortcut(shortcut, shortcut.url)
+      return
+    }
 
     this.activeTabId = tabId || null
     const target = this.ensureViewReady(tabId)
@@ -748,6 +762,10 @@ class WebviewManager {
   navigate(tabId: string, url: string): void {
     if (url.startsWith('sessionbox://')) return
     const pending = this.pendingViews.get(tabId)
+    if (pending?.chrome) {
+      this.openChromeShortcut(pending, url)
+      return
+    }
     if (pending) {
       pending.url = url
       return

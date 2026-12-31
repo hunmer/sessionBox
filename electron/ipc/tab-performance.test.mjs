@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
+import * as path from 'node:path'
 
 // 保留实际的 IPC、配置查询与视图逻辑，在 Electron 边界统计读盘和消息次数。
 function createHarness({ removeTab = () => {}, chooseLogin = () => 2 } = {}) {
@@ -14,15 +15,19 @@ function createHarness({ removeTab = () => {}, chooseLogin = () => 2 } = {}) {
   class Store {
     get store() { reads++; return globalThis.structuredClone(data) }
     get(key, fallback) { return this.store[key] ?? fallback }
+    set(key, value) { data[key] = globalThis.structuredClone(value) }
   }
   const handlers = {}
   const messages = []
+  const launches = []
   const win = {
     isDestroyed: () => false,
     getContentBounds: () => ({ width: 1200, height: 900 }),
     webContents: { send: (...args) => messages.push(args) },
   }
   const mocks = {
+    crypto: { randomUUID: () => globalThis.crypto.randomUUID() },
+    './chrome-container': { openChromeContainer: (...args) => launches.push(args) },
     'electron-store': Store,
     electron: { dialog: { showMessageBoxSync: chooseLogin }, ipcMain: { on() {}, handle: (name, fn) => { handlers[name] = fn } } },
     './extensions': { getExtensionsForContainer: () => ({ selectTab() {}, removeTab }) },
@@ -75,28 +80,92 @@ function createHarness({ removeTab = () => {}, chooseLogin = () => 2 } = {}) {
     )
     return url => handler({ url, disposition: 'new-window', frameName: '123' })
   }
-  return { manager, data, messages, addView, views, attachWindowHandler, reads: () => reads, restore: handlers['tab:restore-all'] }
+  return { manager, data, messages, addView, views, attachWindowHandler, launches, handlers, store, reads: () => reads, restore: handlers['tab:restore-all'] }
 }
 
-test('MJ 登录前选 Chrome 或取消会阻止主框架导航，只有 Chrome 通知原标签', () => {
-  const handler = 'https://www.midjourney.com/__/auth/handler?authType=signInViaRedirect&providerId=google.com'
+test('Chrome 容器只在显式打开时启动，恢复和分屏布局不会创建内置视图', () => {
+  const { data, handlers, store, launches, manager, restore } = createHarness()
+  const container = store.createContainer({ name: 'test', type: 'chrome', order: 1 })
+  assert.equal(store.getContainerById(container.id).type, 'chrome')
+  data.pages[0].containerId = container.id
+  const tab = handlers['tab:create']({}, 'page', 'https://example.test/path?a=1')
+  const direct = handlers['tab:create']({}, null, 'https://other.test/', container.id)
+  assert.equal(tab.opensInChrome, true)
+  assert.equal(direct.opensInChrome, true)
+  assert.ok(handlers['tab:list']({}).every(t => t.opensInChrome))
+  assert.deepEqual(launches, [])
+  handlers['tab:switch']({}, tab.id)
+  assert.deepEqual(launches, [[container.id, tab.url]])
+  restore()
+  manager.updateMultiBounds([{ tabId: tab.id, rect: { x: 0, y: 0, width: 300, height: 200 } }])
+  assert.equal(launches.length, 1)
+  assert.equal(manager.getWebContents(tab.id), null)
+  handlers['tab:switch']({}, direct.id)
+  handlers['tab:switch']({}, tab.id)
+  assert.deepEqual(launches.slice(1), [[container.id, direct.url], [container.id, tab.url]])
+})
+
+test('Chrome 启动参数按容器隔离，URL 单独传参，不允许命令行选项或越界路径', () => {
+  const source = readFileSync(new URL('../services/chrome-container.ts', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  })
+  const calls = [], errors = []
+  const mocks = {
+    'node:path': path, 'node:fs': { existsSync: () => true, mkdirSync() {} },
+    'node:child_process': { spawn(...args) { calls.push(args); return { once() {}, unref() {} } } },
+    electron: { app: { getPath: () => 'profile dir' }, dialog: { showErrorBox: message => errors.push(message) } },
+    './browser-executable': { executableCandidates: () => ['Google Chrome'] }
+  }
+  const service = {}
+  new Function('require', 'exports', outputText)(id => mocks[id], service)
+  const url = 'https://example.test/?x=1&y=2#top'
+  for (const id of ['one', 'one', 'two']) service.openChromeContainer(id, url)
+  assert.equal(calls[0][1][0], '--user-data-dir=' + path.join('profile dir', 'chrome-containers', 'container-one'))
+  assert.deepEqual(calls[0], calls[1])
+  assert.notEqual(calls[0][1][0], calls[2][1][0])
+  assert.equal(calls[0][1].at(-1), url)
+  assert.equal(calls[0][2].shell, false)
+  assert.equal(calls[0][1].some(arg => arg.includes('remote-debugging')), false)
+  service.openChromeContainer('../bad', url)
+  service.openChromeContainer('one', '--user-data-dir=bad')
+  service.openChromeContainer('one', 'file:///tmp/test')
+  assert.equal(errors.length, 3)
+  assert.equal(calls.length, 3)
+})
+
+test('重新绑定页面后不向旧 Chrome 配置发送网址，删除容器后不再启动', () => {
+  const { data, handlers, launches } = createHarness()
+  data.containers[0].type = 'chrome'
+  const tab = handlers['tab:create']({}, 'page')
+  data.containers.push({ id: 'next', type: 'chrome' })
+  data.pages[0].containerId = 'next'
+  handlers['tab:switch']({}, tab.id)
+  handlers['tab:navigate']({}, tab.id, 'https://other.test/')
+  data.containers.pop()
+  handlers['tab:switch']({}, tab.id)
+  assert.deepEqual(launches, [['next', tab.url], ['next', 'https://other.test/']])
+})
+
+test('标准登录导航不再按站点弹窗或拦截主框架', () => {
+  const handler = 'https://site.test/__/auth/handler?authType=signInViaRedirect&providerId=google.com'
   const google = 'https://accounts.google.com/o/oauth2/v2/auth?state=test'
   for (const [source, target, event, choice] of [
-    ['https://www.midjourney.com/auth/signin', handler, 'will-navigate', 0],
+    ['https://site.test/auth/signin', handler, 'will-navigate', 0],
     [handler, google, 'will-redirect', 0],
     [handler, google, 'will-navigate', 2],
   ]) {
     const { attachWindowHandler, messages } = createHarness({ chooseLogin: () => choice })
     const listeners = {}
-    attachWindowHandler('mj', source, listeners)
+    attachWindowHandler('site', source, listeners)
     let blocked = false
     listeners[event]({ isMainFrame: true, preventDefault() { blocked = true } }, target)
-    assert.equal(blocked, true)
-    assert.deepEqual(messages, choice === 0 ? [['on:tab:chrome-login', 'mj']] : [])
+    assert.equal(blocked, false)
+    assert.deepEqual(messages, [])
   }
 })
 
-test('MJ 选择原窗口时只询问一次，子框架和无关网站不受影响', () => {
+test('授权重定向、子框架和无关网站都不询问浏览器', () => {
   let prompts = 0
   const { attachWindowHandler, messages } = createHarness({ chooseLogin: () => { prompts++; return 1 } })
   const listeners = {}
@@ -104,36 +173,36 @@ test('MJ 选择原窗口时只询问一次，子框架和无关网站不受影�
   const main = { isMainFrame: true, preventDefault: () => assert.fail('should continue') }
   attachWindowHandler('other', 'https://example.test/', listeners)
   listeners['will-navigate'](main, target)
-  attachWindowHandler('mj', 'https://www.midjourney.com/auth/signin', listeners)
+  attachWindowHandler('site', 'https://site.test/auth/signin', listeners)
   listeners['will-redirect']({ ...main, isMainFrame: false }, target)
   listeners['will-navigate'](main, 'https://accounts.google.com.example.test/')
   assert.equal(prompts, 0)
-  listeners['will-navigate'](main, 'https://www.midjourney.com/__/auth/handler?authType=signInViaRedirect&providerId=google.com')
+  listeners['will-navigate'](main, 'https://site.test/__/auth/handler?authType=signInViaRedirect&providerId=google.com')
   listeners['will-redirect'](main, target)
   listeners['will-redirect'](main, 'https://accounts.google.com/v3/signin/identifier')
-  assert.equal(prompts, 1)
+  assert.equal(prompts, 0)
   assert.deepEqual(messages, [])
 })
 
-test('MJ 直接弹出 Google 登录时先询问，Chrome 分支不创建内置新标签', () => {
+test('内置页面 Google 登录弹窗遵循正常新标签规则', () => {
   const { attachWindowHandler, messages } = createHarness({ chooseLogin: () => 0 })
-  const open = attachWindowHandler('mj', 'https://www.midjourney.com/auth/signin')
+  const open = attachWindowHandler('site', 'https://site.test/auth/signin')
   assert.deepEqual(open('https://accounts.google.com/o/oauth2/v2/auth'), { action: 'deny' })
-  assert.deepEqual(messages, [['on:tab:chrome-login', 'mj']])
+  assert.deepEqual(messages, [['on:tab:open-url', 'page', 'https://accounts.google.com/o/oauth2/v2/auth', 'https://site.test/auth/signin']])
 })
 
-test('Midjourney 原页回退到 Google 登录时不额外创建弹窗标签', () => {
+test('同源登录弹窗只转发一次', () => {
   const { attachWindowHandler, messages } = createHarness()
-  const open = attachWindowHandler('a', 'https://www.midjourney.com/auth/signin')
-  const popup = 'https://www.midjourney.com/__/auth/handler?authType=signInViaPopup&providerId=google.com'
+  const open = attachWindowHandler('a', 'https://site.test/auth/signin')
+  const popup = 'https://site.test/__/auth/handler?authType=signInViaPopup&providerId=google.com'
   assert.deepEqual(open(popup), { action: 'deny' })
-  assert.deepEqual(messages, [])
+  assert.deepEqual(messages, [['on:tab:open-url', 'page', popup, 'https://site.test/auth/signin']])
 })
 
 test('正常新窗口和其他站点的登录弹窗仍各转发一次', () => {
   const { attachWindowHandler, messages } = createHarness()
   for (const [id, origin, path] of [
-    ['a', 'https://www.midjourney.com', '/imagine'],
+    ['a', 'https://site.test', '/gallery'],
     ['b', 'https://example.test', '/__/auth/handler?authType=signInViaPopup&providerId=google.com'],
   ]) {
     const open = attachWindowHandler(id, origin)

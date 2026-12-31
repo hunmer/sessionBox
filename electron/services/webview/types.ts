@@ -42,6 +42,7 @@ export interface FrozenTabInfo {
 }
 
 export interface PendingViewInfo {
+  chrome?: boolean
   url: string
   pageId: string
   containerId: string

@@ -131,38 +131,39 @@ test('虚拟拖拽按完整顺序移动，保留视口外与折叠的标签，�
   assert.deepEqual(tabs.map(t => t.id), ids)
 })
 
-test('Chrome 登录选择绑定原标签，切换后仍可同步且不会重复启动', async () => {
-  const events = {}
+test('Chrome 标签绑定原容器，切换不抢占内置视图或激活分屏', async () => {
   const calls = []
-  const store = vue.reactive({
-    tabs: [{ id: 'mj', url: 'https://www.midjourney.com/auth/signin' }, { id: 'other', url: 'https://example.test/' }],
-    chromeLoginTabs: new Set(), activeTabId: 'mj', navStates: new Map(),
-  })
-  const services = {
-    useTabStore: () => store,
-    useNotification: () => ({ loading() {}, dismiss() {}, info() {}, error: assert.fail }),
-    useIpcEvent: (event, handler) => { events[event] = handler },
-    useSplitStore: () => ({ activePanes: [], isSplitActive: false }),
-  }
-  const globals = {
-    window: { api: { tab: { async syncExternalAuth(...args) { calls.push(args); return { ok: true, pending: true } } } } },
-    require: id => id === 'vue' ? { ...vue, onUnmounted() {} } : services,
-    defineProps: () => ({ tabId: 'mj' }), defineEmits: () => () => {},
-  }
-  const { activeAuthTabId, dismissAuthBanner } = run(
-    setup('./components/tabs/SplitView.vue') + '\nexport { activeAuthTabId, dismissAuthBanner }', globals
+  const { switchTab, activateCreatedTab } = run(
+    read('./stores/tab.ts') + '\nexport { switchTab, activateCreatedTab }',
+    { window: { api: { tab: { switch: id => calls.push(id) } } },
+      require: id => id === 'vue' ? vue : { defineStore() {} } },
   )
-  const login = events['tab:chrome-login']
-  await Promise.all([login('mj'), login('mj'), login('other')])
-  assert.deepEqual(calls.map(args => args.slice(0, 3)), [['mj', 'chrome', 'start']])
-  assert.equal(activeAuthTabId.value, 'mj')
-  store.activeTabId = 'other'
-  assert.equal(activeAuthTabId.value, null)
-  store.activeTabId = 'mj'
-  const { pendingBrowser } = run(setup('./components/tabs/ExternalAuthBanner.vue') + '\nexport { pendingBrowser }', globals)
-  assert.equal(pendingBrowser.value, 'chrome')
-  dismissAuthBanner('mj')
-  assert.equal(activeAuthTabId.value, null)
+  const ctx = { tabsById: vue.ref(new Map([['site', { opensInChrome: true }]])), activeTabId: vue.ref('other') }
+  await activateCreatedTab(ctx, { id: 'site', opensInChrome: true }, 'pane')
+  await switchTab(ctx, 'site')
+  assert.deepEqual(calls, ['site', 'site'])
+  assert.equal(ctx.activeTabId.value, 'other')
+})
+
+test('新建容器默认 SessionBox，选择 Chrome 后独立保存并重置下次新建表单', async () => {
+  const saved = []
+  const services = {
+    useContainerStore: () => ({ containers: [], createContainer: data => saved.push(data) }),
+    useProxyStore: () => ({ proxies: [] }),
+  }
+  const form = run(setup('./components/settings/SettingsContainer.vue') +
+    '\nexport { startCreate, startEdit, editName, editType, saveEdit }', {
+    require: id => id === 'vue' ? vue : services,
+  })
+  form.startEdit({ id: 'old', name: 'old' })
+  assert.equal(form.editType.value, 'sessionbox')
+  form.startCreate()
+  form.editName.value = 'C'
+  form.editType.value = 'chrome'
+  await form.saveEdit()
+  assert.equal(saved[0].type, 'chrome')
+  form.startCreate()
+  assert.equal(form.editType.value, 'sessionbox')
 })
 
 test('连续关闭 1000 个标签并收到迟到的缩放响应后，历史状态不残留', async () => {
@@ -173,7 +174,7 @@ test('连续关闭 1000 个标签并收到迟到的缩放响应后，历史状�
   )
   const ctx = { tabs: vue.ref([]) }
   ctx.tabsById = vue.computed(() => new Map(ctx.tabs.value.map(tab => [tab.id, tab])))
-  const fields = ['navStates', 'chromeLoginTabs', 'favicons', 'proxyInfos', 'zoomLevels', 'frozenTabIds', 'closingTabIds']
+  const fields = ['navStates', 'favicons', 'proxyInfos', 'zoomLevels', 'frozenTabIds', 'closingTabIds']
   for (const key of fields) ctx[key] = vue.ref(new Map())
   const pending = []
   for (let i = 0; i < 1000; i++) {

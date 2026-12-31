@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
-import { X, Globe, Loader2, Snowflake, Volume2, VolumeX, Pin, PinOff } from 'lucide-vue-next'
+import { X, Globe, ExternalLink, Loader2, Snowflake, Volume2, VolumeX, Pin, PinOff } from 'lucide-vue-next'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -48,6 +48,7 @@ const pageTitle = computed(() => {
   }
   if (!props.tab.url?.startsWith('http')) return props.tab.title || '新标签页'
   const title = props.tab.title
+  if (props.tab.opensInChrome && (!title || title === '新标签页')) return getDomain(props.tab.url)
   // 排除初始占位标题（页面名或"新标签页"），视为尚未加载
   if (!title || title === '新标签页') return ''
   const page = pageStore.getPage(props.tab.pageId)
@@ -169,7 +170,7 @@ let previewRequest = 0
 const CACHE_TTL = 30_000 // 30 秒
 
 const canPreview = computed(
-  () => !isFrozen.value && !isInternalPage.value && isWebPage.value
+  () => !props.tab.opensInChrome && !isFrozen.value && !isInternalPage.value && isWebPage.value
 )
 
 function clearTimers() {
@@ -246,7 +247,7 @@ function handleDropDragOver(event: DragEvent) {
   }
 
   isDropTarget.value = true
-  if (dropActivateTimer || isActive.value) return
+  if (dropActivateTimer || isActive.value || props.tab.opensInChrome) return
 
   dropActivateTimer = setTimeout(() => {
     dropActivateTimer = null
@@ -276,7 +277,7 @@ async function handleExternalDrop(event: DragEvent) {
   if (!url) return
 
   event.preventDefault()
-  await tabStore.switchTab(props.tab.id)
+  if (!props.tab.opensInChrome) await tabStore.switchTab(props.tab.id)
   await tabStore.navigate(props.tab.id, url)
 }
 
@@ -306,6 +307,7 @@ onBeforeUnmount(() => {
                   : 'border-border/60 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
             ]"
             :style="activeStyle"
+            :title="tab.opensInChrome ? '在独立 Chrome 容器中打开' : undefined"
             @click="tabStore.switchTab(tab.id)"
             @mouseenter="handleTriggerEnter"
             @mouseleave="handleTriggerLeave"
@@ -313,8 +315,9 @@ onBeforeUnmount(() => {
             @dragleave.stop="handleDropDragLeave"
             @drop.stop="handleExternalDrop"
           >
+            <ExternalLink v-if="tab.opensInChrome" class="size-3.5 shrink-0 text-primary" />
             <Loader2
-              v-if="isLoading"
+              v-else-if="isLoading"
               class="w-3.5 h-3.5 flex-shrink-0 animate-spin"
               :class="isActive && groupColor ? '' : 'text-primary/50'"
               :style="isActive && groupColor ? { color: groupColor + '80' } : {}"
@@ -381,7 +384,7 @@ onBeforeUnmount(() => {
           v-if="menuMounted"
           class="w-48"
         >
-          <ContextMenuSub>
+          <ContextMenuSub v-if="!tab.opensInChrome">
             <ContextMenuSubTrigger>
               <VolumeX
                 v-if="isMuted"
@@ -416,7 +419,11 @@ onBeforeUnmount(() => {
             />
             {{ isPinned ? '取消固定' : '固定标签' }}
           </ContextMenuItem>
-          <ContextMenuSub>
+          <ContextMenuItem v-if="tab.opensInChrome" @click="tabStore.switchTab(tab.id)">
+            <ExternalLink class="mr-2 size-3.5" />
+            在 Chrome 中打开
+          </ContextMenuItem>
+          <ContextMenuSub v-else>
             <ContextMenuSubTrigger>
               打开到
             </ContextMenuSubTrigger>

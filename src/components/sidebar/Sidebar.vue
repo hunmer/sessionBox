@@ -147,7 +147,9 @@ async function handleSavePage(data: Omit<Page, 'id'>) {
 
 /** 切换到或创建指定页面的标签页 */
 function handleSelectPage(pageId: string) {
-  const pageTabs = tabStore.sortedTabs.filter((t) => t.pageId === pageId)
+  const containerId = pageStore.getPage(pageId)?.containerId
+  const chrome = !!containerId && containerStore.getContainer(containerId)?.type === 'chrome'
+  const pageTabs = tabStore.sortedTabs.filter((t) => t.pageId === pageId && !!t.opensInChrome === chrome)
   if (pageTabs.length > 0) {
     tabStore.switchTab(pageTabs[pageTabs.length - 1].id)
   } else {

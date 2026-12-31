@@ -320,7 +320,7 @@ export const useSplitStore = defineStore('split', () => {
   function bumpLayoutRevision() { layoutRevision.value += 1 }
 
   function createPanes(nextPaneCount: number): SplitPane[] {
-    return createPaneList(nextPaneCount, tabStore.workspaceTabs)
+    return createPaneList(nextPaneCount, tabStore.workspaceTabs.filter(t => !t.opensInChrome))
   }
 
   function focusPane(paneId: string) {
@@ -393,7 +393,7 @@ export const useSplitStore = defineStore('split', () => {
     if (!activeLayout.value) return
     activeLayout.value.panes.forEach((pane) => {
       if (pane.activeTabId === tabId)
-        pane.activeTabId = findReplacementTabId(activeLayout.value!.panes, pane, tabId, tabStore.workspaceTabs)
+        pane.activeTabId = findReplacementTabId(activeLayout.value!.panes, pane, tabId, tabStore.workspaceTabs.filter(t => !t.opensInChrome))
     })
   }
 
@@ -462,6 +462,10 @@ export const useSplitStore = defineStore('split', () => {
         manualAdjustEnabled: data.manualAdjustEnabled,
         root: data.root as SplitNode | undefined
       })
+      const external = new Set(tabStore.workspaceTabs.filter(t => t.opensInChrome).map(t => t.id))
+      for (const pane of layout.panes) {
+        if (pane.activeTabId && external.has(pane.activeTabId)) pane.activeTabId = null
+      }
       activeLayout.value = layout
       focusedPaneId.value = findInitialPaneId(layout.panes)
       manualAdjustEnabled.value = manualAdjust

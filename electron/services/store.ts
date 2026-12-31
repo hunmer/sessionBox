@@ -273,7 +273,7 @@ export function listContainers(): Container[] {
 
 export function createContainer(data: Omit<Container, 'id'>): Container {
   const containers = getCollection('containers')
-  const container: Container = { ...data, id: randomUUID() }
+  const container: Container = { ...data, type: data.type ?? 'sessionbox', id: randomUUID() }
   containers.push(container)
   setCollection('containers', containers)
   try { pluginEventBus.emit('container:created', container) } catch {}
@@ -531,10 +531,11 @@ export function getTabProxyBinding(pageId: string, overrideId?: string) {
 // ====== Tab 操作 ======
 
 export function getTabRestoreState() {
-  const { tabs = [], pages = [], restoreLastUrl = false } = store.store
+  const { tabs = [], pages = [], containers = [], restoreLastUrl = false } = store.store
   return {
     tabs: tabs.sort((a, b) => a.order - b.order),
     pagesById: new Map(pages.map(page => [page.id, page])),
+    chromeContainerIds: new Set(containers.filter(c => c.type === 'chrome').map(c => c.id)),
     restoreLastUrl
   }
 }

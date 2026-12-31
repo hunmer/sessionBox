@@ -301,7 +301,7 @@ function onExternalDragover(node: FolderTreeNodeData, event: DragEvent) {
   }
 
   const firstTab = pageTabsOf(node.id)[0]
-  if (hoverActivateTimer || tabStore.activeTabId === firstTab?.id) return
+  if (hoverActivateTimer || firstTab?.opensInChrome || tabStore.activeTabId === firstTab?.id) return
   hoverActivateTimer = setTimeout(() => {
     hoverActivateTimer = null
     const tab = pageTabsOf(node.id)[0]
@@ -324,13 +324,12 @@ async function onExternalDrop(node: FolderTreeNodeData, event: DragEvent) {
 
   const firstTab = pageTabsOf(node.id)[0]
   if (firstTab) {
-    await tabStore.switchTab(firstTab.id)
+    if (!firstTab.opensInChrome) await tabStore.switchTab(firstTab.id)
     await tabStore.navigate(firstTab.id, url)
     return
   }
 
-  const createdTab = await tabStore.createTab(node.id)
-  await tabStore.navigate(createdTab.id, url)
+  await tabStore.createTabForSite(url, node.id)
 }
 
 /* ---- 桌面快捷方式 ---- */

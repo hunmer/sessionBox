@@ -15,6 +15,8 @@ import EmojiRenderer from '@/components/common/EmojiRenderer.vue'
 import IconSelector from '@/components/common/IconSelector.vue'
 import { useContainerStore } from '@/stores/container'
 import { useProxyStore } from '@/stores/proxy'
+import { usePageStore } from '@/stores/page'
+import { useTabStore } from '@/stores/tab'
 import type { Container } from '@/types'
 
 const containerStore = useContainerStore()
@@ -26,6 +28,7 @@ const NO_PROXY = '__none__'
 const editingContainer = ref<Container | null>(null)
 const isCreating = ref(false)
 const editName = ref('')
+const editType = ref<'sessionbox' | 'chrome'>('sessionbox')
 const editIcon = ref('📦')
 const editProxyId = ref(NO_PROXY)
 
@@ -49,6 +52,7 @@ function startEdit(container: Container) {
   editingContainer.value = container
   isCreating.value = false
   editName.value = container.name
+  editType.value = container.type ?? 'sessionbox'
   editIcon.value = container.icon
   editProxyId.value = container.proxyId || NO_PROXY
 }
@@ -58,6 +62,7 @@ function startCreate() {
   editingContainer.value = null
   isCreating.value = true
   editName.value = ''
+  editType.value = 'sessionbox'
   editIcon.value = '📦'
   editProxyId.value = NO_PROXY
 }
@@ -76,12 +81,13 @@ async function saveEdit() {
   const data = {
     name: trimmed,
     icon: editIcon.value,
-    proxyId: editProxyId.value === NO_PROXY ? undefined : editProxyId.value,
+    proxyId: editType.value === 'chrome' || editProxyId.value === NO_PROXY ? undefined : editProxyId.value,
   }
 
   if (isCreating.value) {
     await containerStore.createContainer({
       ...data,
+      type: editType.value,
       order: containerStore.containers.length,
     })
   } else if (editingContainer.value) {
@@ -100,6 +106,15 @@ function requestDelete(container: Container) {
 /** 确认删除 */
 async function confirmDelete() {
   if (!deleteTarget.value) return
+  if (deleteTarget.value.type === 'chrome') {
+    const id = deleteTarget.value.id
+    const tabs = useTabStore()
+    const pages = usePageStore()
+    for (const tab of tabs.tabs.filter(t => t.opensInChrome &&
+      (t.standaloneContainerId === id || pages.getPage(t.pageId)?.containerId === id))) {
+      await tabs.closeTab(tab.id)
+    }
+  }
   await containerStore.deleteContainer(deleteTarget.value.id)
   if (editingContainer.value?.id === deleteTarget.value.id) cancelEdit()
   deleteTarget.value = null
@@ -139,6 +154,7 @@ async function confirmDelete() {
           />
 
           <span class="flex-1 text-sm truncate">{{ container.name }}</span>
+          <span class="text-xs text-muted-foreground">{{ container.type === 'chrome' ? 'Chrome' : 'SessionBox' }}</span>
 
           <div class="flex items-center gap-1 shrink-0">
             <Button
@@ -203,8 +219,24 @@ async function confirmDelete() {
         </div>
       </div>
 
-      <!-- 代理 -->
       <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-medium text-muted-foreground">容器类型</label>
+        <Select v-model="editType" :disabled="!isCreating">
+          <SelectTrigger aria-label="容器类型">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="sessionbox">SessionBox</SelectItem>
+            <SelectItem value="chrome">Chrome</SelectItem>
+          </SelectContent>
+        </Select>
+        <p v-if="editType === 'chrome'" class="text-xs text-muted-foreground">
+          在外部 Chrome 窗口打开。同一容器共用独立的浏览器配置，不使用 SessionBox 代理。
+        </p>
+      </div>
+
+      <!-- 代理 -->
+      <div v-if="editType === 'sessionbox'" class="flex flex-col gap-1.5">
         <label class="text-xs font-medium text-muted-foreground">代理</label>
         <Select v-model="editProxyId">
           <SelectTrigger>
@@ -253,7 +285,9 @@ async function confirmDelete() {
         <AlertDialogHeader>
           <AlertDialogTitle>确认删除</AlertDialogTitle>
           <AlertDialogDescription>
-            删除容器「{{ deleteTarget?.name }}」将关闭所有关联页面的标签页，确定要删除吗？
+            删除容器「{{ deleteTarget?.name }}」将关闭关联的 SessionBox 标签页。
+            <template v-if="deleteTarget?.type === 'chrome'">已打开的 Chrome 窗口和本地 Chrome 配置会保留。</template>
+            确定要删除吗？
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

@@ -60,6 +60,10 @@ const containerPopoverOpen = ref(false)
 /** 自动创建容器 */
 const autoCreateContainer = ref(false)
 const newContainerName = ref('')
+const newContainerType = ref<'sessionbox' | 'chrome'>('sessionbox')
+const opensInChrome = computed(() => autoCreateContainer.value
+  ? newContainerType.value === 'chrome'
+  : containerStore.getContainer(containerId.value)?.type === 'chrome')
 const newContainerProxyId = ref(NO_PROXY)
 const isContainerNameManual = ref(false)
 
@@ -143,6 +147,7 @@ function onNewContainerNameInput() {
 /** 勾选自动创建时初始化容器名称 */
 watch(autoCreateContainer, (val) => {
   if (val) {
+    newContainerType.value = 'sessionbox'
     newContainerName.value = name.value.trim() || '新容器'
     isContainerNameManual.value = false
     newContainerProxyId.value = NO_PROXY
@@ -172,8 +177,9 @@ async function handleSave() {
     const containerName = newContainerName.value.trim() || trimmed
     const container = await containerStore.createContainer({
       name: containerName,
+      type: newContainerType.value,
       icon: '📦',
-      proxyId: newContainerProxyId.value === NO_PROXY ? undefined : newContainerProxyId.value,
+      proxyId: opensInChrome.value || newContainerProxyId.value === NO_PROXY ? undefined : newContainerProxyId.value,
       order: containerStore.containers.length,
     })
     resolvedContainerId = container.id
@@ -424,6 +430,7 @@ function handleDelete() {
                         />
                       </span>
                       <span class="text-xs truncate">{{ c.name }}</span>
+                      <span v-if="c.type === 'chrome'" class="ml-auto text-xs text-muted-foreground">Chrome</span>
                     </div>
                     <div
                       v-if="containers.length === 0"
@@ -452,6 +459,16 @@ function handleDelete() {
               />
             </div>
             <div class="flex flex-col gap-1.5">
+              <label class="text-[11px] text-muted-foreground">容器类型</label>
+              <Select v-model="newContainerType">
+                <SelectTrigger class="h-8 text-sm" aria-label="容器类型"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="sessionbox">SessionBox</SelectItem>
+                  <SelectItem value="chrome">Chrome</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div v-if="!opensInChrome" class="flex flex-col gap-1.5">
               <label class="text-[11px] text-muted-foreground">容器代理</label>
               <Select v-model="newContainerProxyId">
                 <SelectTrigger class="h-8 text-sm">
@@ -475,7 +492,10 @@ function handleDelete() {
         </div>
 
         <!-- 代理 -->
-        <div class="flex flex-col gap-1.5">
+        <p v-if="opensInChrome" class="text-xs text-muted-foreground">
+          在独立 Chrome 配置中打开，代理和 User-Agent 由 Chrome 管理。
+        </p>
+        <div v-else class="flex flex-col gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">代理</label>
           <Select v-model="proxyId">
             <SelectTrigger>
@@ -497,7 +517,7 @@ function handleDelete() {
         </div>
 
         <!-- UA -->
-        <div class="flex flex-col gap-1.5">
+        <div v-if="!opensInChrome" class="flex flex-col gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">User-Agent</label>
           <Input
             v-model="userAgent"

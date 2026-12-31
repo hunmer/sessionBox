@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { app, type CookiesSetDetails, type Session } from 'electron'
 import { isGoogleLoginHost } from './external-auth-domains'
 import { waitForBrowserExit } from './external-auth-process'
-import { cookieFailure, sampleExternalStorage, type StorageCounts } from './external-auth-diagnostics'
+import { executableCandidates } from './browser-executable'
+import { cookieFailure } from './external-auth-diagnostics'
 
 import type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
 export type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
@@ -93,23 +94,6 @@ function getProfileDir(browser: ExternalAuthBrowser, containerId: string): strin
 
 export function getExternalAuthProfileDirs(containerId: string): string[] {
   return (['chrome', 'edge'] as const).map((browser) => getProfileDir(browser, containerId))
-}
-
-function executableCandidates(browser: ExternalAuthBrowser): string[] {
-  if (process.platform === 'darwin') {
-    return browser === 'chrome'
-      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-      : ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
-  }
-  if (process.platform === 'win32') {
-    const roots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
-      .filter((value): value is string => !!value)
-    const suffix = browser === 'chrome'
-      ? 'Google/Chrome/Application/chrome.exe'
-      : 'Microsoft/Edge/Application/msedge.exe'
-    return roots.map((root) => join(root, suffix))
-  }
-  return browser === 'chrome' ? ['google-chrome', 'google-chrome-stable'] : ['microsoft-edge', 'microsoft-edge-stable']
 }
 
 function endpointFromProfile(profileDir: string): string | null {
@@ -546,8 +530,7 @@ export async function completeExternalBrowserAuth(
   targetSession: Session,
   containerId: string,
   originalSiteUrl?: string,
-  operationId?: string,
-  onStorageSample?: (sample: StorageCounts) => void
+  operationId?: string
 ): Promise<ExternalAuthResult> {
   const profileDir = getProfileDir(browser, containerId)
   const context = { operationId, phase: 'complete', browser, profileDir }
@@ -578,11 +561,6 @@ export async function completeExternalBrowserAuth(
     const hostnames = resolveTargetHostnames(authUrl, originalSiteUrl)
     writeExternalAuthLog('target-hostnames', { ...context, seedUrl: describeAuthUrl(seedUrl), hostnames: [...hostnames] })
     const cookieCount = await importCookies(targetSession, result.cookies || [], hostnames, context)
-    if (seedUrl?.startsWith('https://www.midjourney.com/')) {
-      const sample = await sampleExternalStorage(client)
-      writeExternalAuthLog('external-storage', { operationId, containerId, browser, ...sample })
-      onStorageSample?.(sample)
-    }
     if (cookieCount === 0) {
       return { ok: false, error: '没有找到目标网站的登录 Cookie，请确认登录已完成并关闭外部浏览器。' }
     }

@@ -37,6 +37,7 @@ export interface Group {
 // 容器
 export interface Container {
   id: string
+  type?: 'sessionbox' | 'chrome' // 旧容器默认使用 SessionBox
   name: string
   icon: string
   proxyId?: string // 容器级代理（优先于分组代理）
@@ -61,6 +62,8 @@ export interface Page {
 // 标签页（持久化模型）
 export interface Tab {
   id: string
+  standaloneContainerId?: string // 未关联页面的标签也要保留指定容器
+  opensInChrome?: boolean // 由主进程根据标签所属容器生成
   pageId: string
   title: string
   url: string
@@ -245,7 +248,6 @@ export type ExternalAuthBrowser = 'chrome' | 'edge'
 
 export interface ExternalAuthResult {
   ok: boolean
-  loginStatus?: 'signed-in' | 'signed-out' | 'unknown'
   pending?: boolean
   cookieCount?: number
   finalUrl?: string

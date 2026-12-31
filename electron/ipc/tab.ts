@@ -20,9 +20,6 @@ import {
   type ExternalAuthBrowser
 } from '../services/external-auth-cdp'
 import { appendFileSync } from 'node:fs'
-import { midjourneyLoginPage } from '../services/external-auth-domains'
-import { verifyMidjourneyLogin } from '../services/external-auth-verification'
-import { storageComparison, type StorageCounts } from '../services/external-auth-diagnostics'
 
 function describeAuthUrl(value?: string): string | undefined {
   if (!value) return undefined
@@ -65,8 +62,8 @@ async function handleExternalAuthSync(
   }
 
   const page = info.pageId ? getPageById(info.pageId) : undefined
-  const sitePage = midjourneyLoginPage(info.url, info.lastNonAuthUrl, page?.url)
-  const returnUrl = sitePage || info.lastNonAuthUrl || page?.url
+  const syncAuth = phase === 'complete' ? completeExternalBrowserAuth : startExternalBrowserAuth
+  const returnUrl = info.lastNonAuthUrl || page?.url
   writeExternalAuthIpcLog('resolved-input', {
     operationId,
     tabId,
@@ -80,16 +77,12 @@ async function handleExternalAuthSync(
     returnUrl: describeAuthUrl(returnUrl),
     webContentsDestroyed: wc.isDestroyed()
   })
-  let externalStorage: StorageCounts | undefined
-  const args = [browser, sitePage || info.url, wc.session, info.containerId, returnUrl, operationId] as const
-  const result = phase === 'complete'
-    ? await completeExternalBrowserAuth(...args, sample => { externalStorage = sample })
-    : await startExternalBrowserAuth(...args)
+  const result = await syncAuth(browser, info.url, wc.session, info.containerId, returnUrl, operationId)
   writeExternalAuthIpcLog('service-result', {
     operationId, elapsedMs: Date.now() - startedAt, ok: result.ok, pending: result.pending, cookieCount: result.cookieCount
   })
   if (result.ok && !result.pending && !wc.isDestroyed()) {
-    const resumeUrl = sitePage || info.lastNonAuthUrl || result.finalUrl || page?.url
+    const resumeUrl = info.lastNonAuthUrl || result.finalUrl || page?.url
     try {
       if (resumeUrl) await wc.loadURL(resumeUrl)
       else wc.reload()
@@ -101,23 +94,11 @@ async function handleExternalAuthSync(
       })
       return { ok: false, error: 'Cookie 已同步，但恢复原页面失败' }
     }
-    if (resumeUrl?.startsWith('https://www.midjourney.com/')) {
-      const observation = await verifyMidjourneyLogin(wc)
-      writeExternalAuthIpcLog('storage-comparison', {
-        operationId, tabId, containerId: info.containerId, browser, status: observation.status,
-        ...storageComparison(externalStorage, observation)
-      })
-      result.loginStatus = observation.status
-      writeExternalAuthIpcLog('login-verification', {
-        operationId, tabId, containerId: info.containerId, browser, elapsedMs: Date.now() - startedAt,
-        cookieCount: result.cookieCount, ...observation
-      })
-    }
   } else if (result.ok && !result.pending) {
     writeExternalAuthIpcLog('resume-skipped', { operationId, reason: 'webcontents-destroyed' })
     return { ok: false, error: 'Cookie 已写入，但目标标签已关闭，无法验证登录状态' }
   }
-  writeExternalAuthIpcLog('return', { operationId, elapsedMs: Date.now() - startedAt, ok: result.ok, loginStatus: result.loginStatus })
+  writeExternalAuthIpcLog('return', { operationId, elapsedMs: Date.now() - startedAt, ok: result.ok })
   return result
 }
 
@@ -128,10 +109,13 @@ async function handleExternalAuthSync(
 export function registerTabIpcHandlers(): void {
   // 查询 tab 列表
   ipcMain.handle('tab:list', () => {
-    const tabs = listTabs()
+    const { tabs, pagesById, chromeContainerIds } = getTabRestoreState()
     const legacyDebuggerTabs = tabs.filter(tab => tab.url === 'sessionbox://debugger')
     legacyDebuggerTabs.forEach(tab => deleteTab(tab.id))
-    return tabs.filter(tab => tab.url !== 'sessionbox://debugger')
+    return tabs.filter(tab => tab.url !== 'sessionbox://debugger').map(tab => {
+      const id = tab.pageId ? pagesById.get(tab.pageId)?.containerId : tab.standaloneContainerId
+      return { ...tab, opensInChrome: !tab.url.startsWith('sessionbox://') && chromeContainerIds.has(id || '') }
+    })
   })
 
   // 创建 tab（含 WebContentsView）
@@ -185,12 +169,14 @@ export function registerTabIpcHandlers(): void {
       const tab = createTab({
         pageId: '',
         title: internalPageTitle || '新标签页',
+        standaloneContainerId: isInternalPage ? undefined : resolvedContainerId || undefined,
         url: tabUrl,
         originUrl: tabUrl,
         order,
         workspaceId: workspaceId || undefined
       })
-      webviewManager.registerPendingView(tab.id, '', resolvedContainerId, tabUrl, lastNonAuthUrl)
+      tab.opensInChrome = !isInternalPage && !!resolvedContainerId && getContainerById(resolvedContainerId)?.type === 'chrome'
+      webviewManager.registerPendingView(tab.id, '', resolvedContainerId, tabUrl, lastNonAuthUrl, tab.opensInChrome)
       mainWindow?.webContents.send('on:tab:created', tab)
       return tab
     }
@@ -208,7 +194,8 @@ export function registerTabIpcHandlers(): void {
       originUrl: tabUrl,
       order
     })
-    webviewManager.registerPendingView(tab.id, pageId, pageContainerId, tabUrl, lastNonAuthUrl)
+    tab.opensInChrome = container?.type === 'chrome' && !tabUrl.startsWith('sessionbox://')
+    webviewManager.registerPendingView(tab.id, pageId, pageContainerId, tabUrl, lastNonAuthUrl, tab.opensInChrome)
     mainWindow?.webContents.send('on:tab:created', tab)
     return tab
   })
@@ -369,7 +356,7 @@ export function registerTabIpcHandlers(): void {
   // 先清除旧视图，避免刷新时重复叠加
   ipcMain.handle('tab:restore-all', () => {
     webviewManager.destroyAll()
-    const { tabs, pagesById, restoreLastUrl } = getTabRestoreState()
+    const { tabs, pagesById, chromeContainerIds, restoreLastUrl } = getTabRestoreState()
     for (const tab of tabs) {
       if (tab.pageId) {
         const page = pagesById.get(tab.pageId)
@@ -378,13 +365,15 @@ export function registerTabIpcHandlers(): void {
           const finalUrl = restoreLastUrl
             ? (tab.url || page.url)
             : (tab.originUrl || page.url)
-          webviewManager.registerPendingView(tab.id, tab.pageId, page.containerId || '', finalUrl)
+          const id = page.containerId || ''
+          webviewManager.registerPendingView(tab.id, tab.pageId, id, finalUrl, undefined, chromeContainerIds.has(id))
         }
       } else {
         const finalUrl = restoreLastUrl
           ? (tab.url || 'https://www.baidu.com')
           : (tab.originUrl || 'https://www.baidu.com')
-        webviewManager.registerPendingView(tab.id, '', '', finalUrl)
+        const id = tab.standaloneContainerId || ''
+        webviewManager.registerPendingView(tab.id, '', id, finalUrl, undefined, chromeContainerIds.has(id))
       }
     }
     return tabs.map((t) => t.id)
