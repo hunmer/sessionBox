@@ -77,3 +77,57 @@ test('任务失败立即终止轮询', async t => {
   assert.match((await res.json()).error.message, /job-1/)
   assert.equal(calls.length, 3)
 })
+
+test('详细参数、参考图和异步任务', async t => {
+  const { request, calls } = await setup(t)
+  const res = await request('images/generations', { prompt: 'boat', version: '7', aspect_ratio: '3:2',
+    image_url: 'https://example.org/a.png', stylize: 0, chaos: 4, raw: true, seed: 531, async: true })
+  assert.equal(res.status, 202)
+  assert.equal((await res.json()).id, 'job-1')
+  assert.equal(calls[1].body.prompt, 'https://example.org/a.png boat --ar 3:2 --v 7 --s 0 --chaos 4 --seed 531 --raw')
+  assert.equal(calls[1].body.metadata.imagePrompts, 1)
+})
+
+test('图片操作绑定原任务与选中图片', async t => {
+  for (const [action, expected] of Object.entries({
+    upscale: { strength: 'creative' }, vary: { strong: true },
+    remix: { newPrompt: 'moon', strong: true }, zoom: { t: 'outpaint', zoomFactor: 75 },
+    pan: { direction: 1, fraction: 0.5 }, reroll: { t: 'reroll' }
+  })) {
+    const { request, calls } = await setup(t)
+    const res = await request('images/edits', { action, job_id: 'parent', index: 1, prompt: 'moon',
+      strength: action === 'upscale' ? 'creative' : 'strong', direction: 'right', zoom: 1.5, async: true })
+    assert.equal(res.status, 202)
+    const payload = calls.find(c => c.url === '/api/submit-jobs').body
+    for (const [k, v] of Object.entries({ t: action, id: 'parent', ...expected })) assert.equal(payload[k], v)
+    if (action !== 'reroll') assert.equal(payload.index, 1)
+  }
+})
+
+test('不合法参数不消耗额度', async t => {
+  const { request, calls } = await setup(t)
+  for (const body of [{ stylize: 1001 }, { seed: -1 }, { image_url: 'file:///x' }, { chaos: 101 }])
+    assert.equal((await request('images/generations', { prompt: 'x', ...body })).status, 400)
+  for (const body of [{ action: 'bad' }, { action: 'vary', index: 4 }, { action: 'remix' }])
+    assert.equal((await request('images/edits', { job_id: 'parent', ...body })).status, 400)
+  assert.equal(calls.length, 0)
+})
+
+test('提示词内参数优先，参考权重和速度传入网页', async t => {
+  const { request, calls } = await setup(t)
+  const res = await request('images/generations', {
+    prompt: 'boat --v 7 --ar 4:3 --raw', aspect_ratio: '3:2', version: '6.1', raw: true,
+    style_url: 'https://example.org/s.png', style_weight: 220,
+    omni_url: 'https://example.org/o.png', omni_weight: 130, speed: 'relax', async: true
+  })
+  assert.equal(res.status, 202)
+  assert.equal(calls[1].body.prompt, 'boat --v 7 --ar 4:3 --raw --sw 220 --ow 130 --sref https://example.org/s.png --oref https://example.org/o.png')
+  assert.deepEqual(calls[1].body.f, { mode: 'relax', private: true })
+})
+
+test('异步查询展示未完成状态及空图片列表', async t => {
+  const { request } = await setup(t, { status: 'running' })
+  const job = await (await request('images/jobs/job-1')).json()
+  assert.equal(job.status, 'running')
+  assert.deepEqual(job.data, [])
+})

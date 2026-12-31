@@ -35,12 +35,12 @@ export async function pageRequest(action, args) {
     const { speed, visibility } = await request('user-gen_settings')
     if (!speed || !['public', 'stealth'].includes(visibility)) return { status: 502 }
     const result = await request('submit-jobs', {
-      t: 'imagine', prompt: args.prompt, channelId: 'singleplayer_' + id, projectId: null,
-      f: { mode: speed, private: visibility === 'stealth' },
-      metadata: { isMobile: false, imagePrompts: 0, imageReferences: 0,
-        characterReferences: 0, depthReferences: 0, lightboxOpen: false }
+      ...args.payload, channelId: 'singleplayer_' + id, projectId: null,
+      f: { mode: args.speed || speed, private: visibility === 'stealth' },
+      metadata: { isMobile: false, imagePrompts: args.images || 0, imageReferences: args.styles || 0,
+        characterReferences: args.characters || 0, depthReferences: 0, lightboxOpen: false }
     })
-    return { id: result.success?.[0]?.job_id, failure: result.failure?.[0]?.type }
+    return { id: result.success?.[0]?.job_id, failure: result.failure?.[0]?.error?.type || result.failure?.[0]?.type }
   } catch (error) {
     return { status: error.status || 502 }
   }

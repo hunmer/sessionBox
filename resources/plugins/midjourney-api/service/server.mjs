@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { submission } from './parameters.mjs'
 import http from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -11,24 +12,6 @@ function fail(status, message) {
   throw Object.assign(new Error(message), { status })
 }
 
-function generation(body) {
-  if (body.model && body.model !== 'midjourney') fail(400, 'model 应为 midjourney')
-  let prompt = typeof body.prompt === 'string' && body.prompt.trim()
-  if (!prompt) fail(400, '缺少 prompt')
-  if (body.n !== undefined && (!Number.isInteger(body.n) || body.n < 1 || body.n > 4))
-    fail(400, 'n 应为 1 到 4 的整数')
-  if (body.response_format && body.response_format !== 'url') fail(400, '仅支持 url')
-  if (body.size && body.size !== 'auto' && !/\s--(?:ar|aspect)\s/i.test(prompt)) {
-    const match = /^([1-9]\d{0,4})x([1-9]\d{0,4})$/.exec(body.size)
-    if (!match) fail(400, 'size 应为宽x高')
-    const [, w, h] = match.map(Number)
-    const gcd = (a, b) => b ? gcd(b, a % b) : a
-    const divisor = gcd(w, h)
-    prompt += ` --ar ${w / divisor}:${h / divisor}`
-  }
-  return { prompt }
-}
-
 export function createServer({ bridge, log, interval = 3000 }) {
   const listPages = () => listSitePages(bridge, /^https:\/\/www\.midjourney\.com(?:\/|$)/i)
   const pick = createAccountPicker({ listPages: async () => (await listPages()).filter(p => p.open), siteName: 'Midjourney', siteUrlHint: 'https://www.midjourney.com/imagine',
@@ -37,8 +20,8 @@ export function createServer({ bridge, log, interval = 3000 }) {
   const pickAccount = createPickAccount({ accounts: { pick }, listPages })
 
   async function handle(req, res, path, url, raw) {
-    const json = data => {
-      res.writeHead(200, { 'content-type': 'application/json' })
+    const json = (data, status = 200) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
       res.end(JSON.stringify(data))
     }
     const get = req.method === 'GET'
@@ -54,10 +37,11 @@ export function createServer({ bridge, log, interval = 3000 }) {
 
     const history = get && path === '/v1/images/history'
     const lookup = get && path.match(/^\/v1\/images\/jobs\/([\w-]+)$/)
-    const submit = req.method === 'POST' && path === '/v1/images/generations'
+    const editing = path === '/v1/images/edits'
+    const submit = req.method === 'POST' && (editing || path === '/v1/images/generations')
     if (!history && !lookup && !submit) fail(404, '未知接口')
     const body = parseJsonBody(req, raw)
-    const input = submit && generation(body)
+    const input = submit && submission(body, editing)
     const { page } = await pickAccount(req, body)
     async function call(action, args) {
       const result = await bridge.execute(page.id, `(${pageRequest})(${JSON.stringify(action)},${JSON.stringify(args)})`)
@@ -69,10 +53,15 @@ export function createServer({ bridge, log, interval = 3000 }) {
       const limit = Number(url.searchParams.get('limit') ?? 20)
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) fail(400, 'limit 应为 1 到 100')
       const { jobs } = await call('history', { limit })
-      return json({ data: jobs.map(job => ({ id: job.id, prompt: job.full_command, images: imageUrls(job) })) })
+      return json({ data: jobs.map(job => ({ id: job.id, prompt: job.full_command, width: job.width, height: job.height, images: imageUrls(job) })) })
     }
-    const id = lookup ? lookup[1] : (await call('submit', input)).id
-    if (!id) fail(502, 'Midjourney 未返回任务 ID，请查看网页提示')
+    const result = lookup ? { id: lookup[1] } : await call('submit', input)
+    const { id } = result
+    if (!id) fail(502, 'Midjourney 提交失败，请查看网页提示 ' + (result.failure || ''))
+    if (submit) {
+      log(`submitted action=${input.payload.t} id=${id}`)
+      if (body.async === true) return json({ id, status: 'submitted' }, 202)
+    }
     const deadline = Date.now() + 300000
     do {
       const { job } = await call('status', { id })
@@ -80,7 +69,7 @@ export function createServer({ bridge, log, interval = 3000 }) {
       const status = job?.current_status || 'pending'
       const data = status === 'completed' ? imageUrls(job, body.n) : []
       if (lookup || status === 'completed')
-        return json({ created: Math.floor(Date.now() / 1000), id, status, data })
+        return json({ created: Math.floor(Date.now() / 1000), id, status, data, prompt: job.full_command, width: job.width, height: job.height })
       if (['error', 'cancelled', 'failed'].includes(status)) fail(502, `任务 ${id} ${status}`)
       await sleep(interval)
     } while (!res.destroyed && Date.now() < deadline)

@@ -1,0 +1,97 @@
+function check(condition, message) {
+  if (!condition) throw Object.assign(new Error(message), { status: 400 })
+}
+
+function number(value, min, max, name, integer = false) {
+  check(Number.isFinite(value) && (!integer || Number.isInteger(value)) && value >= min && value <= max,
+    `${name} 应为 ${min} 到 ${max} 的${integer ? '整数' : '数字'}`)
+  return value
+}
+
+function reference(url) {
+  check(typeof url === 'string' && /^https:\/\/\S+$/.test(url) && URL.canParse(url), '参考图应为 HTTPS 地址')
+  return url
+}
+
+function buildPrompt(body) {
+  let prompt = typeof body.prompt === 'string' && body.prompt.trim()
+  check(prompt, '缺少 prompt')
+  const append = (flag, value, alias = flag) => {
+    if (new RegExp(`(?:^|\\s)--(?:${flag}|${alias})(?:\\s|$)`, 'i').test(prompt)) return
+    prompt += ' --' + flag + (value === true ? '' : ' ' + value)
+  }
+  if (body.image_url) prompt = reference(body.image_url) + ' ' + prompt
+  if (body.aspect_ratio) {
+    check(/^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(body.aspect_ratio), '比例应为宽:高')
+    append('ar', body.aspect_ratio, 'aspect')
+  } else if (body.size && body.size !== 'auto') {
+    const match = /^([1-9]\d{0,4})x([1-9]\d{0,4})$/.exec(body.size)
+    check(match, 'size 应为宽x高')
+    const [, w, h] = match.map(Number)
+    const gcd = (a, b) => b ? gcd(b, a % b) : a
+    const divisor = gcd(w, h)
+    append('ar', `${w / divisor}:${h / divisor}`, 'aspect')
+  }
+  if (body.version) {
+    const version = String(body.version)
+    check(/^(?:6(?:\.1)?|7|8(?:\.[12])?|9|niji [678])$/.test(version), '不支持的版本')
+    if (version.startsWith('niji')) append('niji', version.slice(5), 'v|version')
+    else append('v', version, 'version|niji')
+  }
+  for (const [key, flag, min, max] of [
+    ['stylize', 's', 0, 1000], ['chaos', 'chaos', 0, 100], ['weird', 'weird', 0, 3000],
+    ['seed', 'seed', 0, 4294967295], ['stop', 'stop', 10, 100],
+    ['style_weight', 'sw', 0, 1000], ['omni_weight', 'ow', 1, 1000]
+  ]) {
+    if (body[key] != null) append(flag, number(body[key], min, max, key, true), key)
+  }
+  if (body.quality != null) {
+    check([0.25, 0.5, 1, 2, 4].includes(body.quality), 'quality 无效')
+    append('q', body.quality, 'quality')
+  }
+  if (body.image_weight != null) append('iw', number(body.image_weight, 0, 3, 'image_weight'))
+  if (body.style_url) append('sref', reference(body.style_url))
+  if (body.omni_url) append('oref', reference(body.omni_url))
+  if (body.negative_prompt) append('no', body.negative_prompt)
+  for (const flag of ['raw', 'tile', 'hd', 'draft']) if (body[flag] === true) append(flag, true)
+  return prompt
+}
+
+function edit(body) {
+  const { action, job_id: id, index = 0, strength = 'subtle' } = body
+  check(typeof id === 'string' && /^[\w-]+$/.test(id), '缺少有效 job_id')
+  number(index, 0, 3, 'index', true)
+  const base = { t: action, id, index }
+  switch (action) {
+    case 'upscale':
+      check(['subtle', 'creative'].includes(strength), '放大仅支持 subtle 或 creative')
+      return { ...base, strength }
+    case 'vary':
+    case 'remix':
+      check(['subtle', 'strong'].includes(strength), '变化仅支持 subtle 或 strong')
+      return { ...base, strong: strength === 'strong', ...(action === 'vary'
+        ? { hd: body.hd === true } : { newPrompt: buildPrompt(body) }) }
+    case 'reroll':
+      return { t: 'reroll', id, newPrompt: body.prompt ? buildPrompt(body) : null }
+    case 'pan': {
+      const direction = ['down', 'right', 'up', 'left'].indexOf(body.direction)
+      check(direction >= 0, '请选择扩展方向')
+      return { ...base, direction, fraction: number(body.fraction ?? 0.5, 0.1, 1, 'fraction'),
+        stitch: true, newPrompt: buildPrompt(body) }
+    }
+    case 'zoom':
+      return { ...base, t: 'outpaint', zoomFactor: Math.round(150 - 50 * number(body.zoom ?? 2, 1.01, 2, 'zoom')),
+        newPrompt: buildPrompt(body) }
+    default: check(false, '未知图片操作')
+  }
+}
+
+export function submission(body, editing) {
+  check(!body.model || body.model === 'midjourney', 'model 应为 midjourney')
+  if (body.n !== undefined) number(body.n, 1, 4, 'n', true)
+  check(!body.response_format || body.response_format === 'url', '仅支持 url')
+  check(!body.speed || ['fast', 'relax', 'turbo'].includes(body.speed), '无效的速度')
+  const payload = editing ? edit(body) : { t: 'imagine', prompt: buildPrompt(body) }
+  return { payload, speed: body.speed, images: Number(!!body.image_url),
+    styles: Number(!!body.style_url), characters: Number(!!body.omni_url) }
+}

@@ -1,8 +1,8 @@
 {
   "id": "sessionbox.midjourney-api",
   "name": "Midjourney API Bridge",
-  "version": "0.1.0",
-  "description": "通过 SessionBox 已登录的 Midjourney 页面生成图片、查询任务和浏览历史。",
+  "version": "0.2.0",
+  "description": "使用 SessionBox 的 Midjourney 会话生图、参考图生成、改图、变化、放大和扩图，支持历史记录和异步任务。",
   "author": {
     "name": "SessionBox"
   },
