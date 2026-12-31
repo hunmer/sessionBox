@@ -5,18 +5,34 @@ import { createServer } from '../server.mjs'
 
 async function setup(t, options = {}) {
   const calls = []
-  const job = { id: 'job-1', current_status: 'completed', batch_size: 2, full_command: 'sun' }
+  const job = { id: 'job-1', current_status: 'completed', batch_size: 2, full_command: options.prompt || 'sun' }
   const bridge = {
     listPages: async () => [{ id: 'p', url: 'https://www.midjourney.com/imagine', open: true }],
     execute: async (id, code) => {
       assert.equal(id, 'p')
       return runInNewContext(code, {
         location: { origin: options.origin || 'https://www.midjourney.com', pathname: '/imagine' },
-        document: { getElementById: () => ({ textContent: JSON.stringify({
+        document: { createElement: () => ({
+          toBlob: done => done(new Blob(['png'], { type: 'image/png' })),
+          getContext: () => ({ drawImage: (_, ...args) => options.draw?.(args) }), toDataURL: () => 'data:image/webp;base64,dGVzdA=='
+        }), getElementById: () => ({ textContent: JSON.stringify({
           initialUserInfo: { status: 'authenticated', firebase: { id: 'viewer' } }
         }) }) },
-        URLSearchParams, AbortSignal,
+        Image: class {
+          naturalWidth = 1200
+          naturalHeight = 900
+          async decode() { assert.match(this.src, /^https:\/\/cdn\.midjourney\.com\/job-1\/0_(1_640_N\.webp|0\.png)$/) }
+        },
+        URLSearchParams, AbortSignal, Blob, FormData, atob,
+        createImageBitmap: async blob => {
+          assert.equal(blob.type, 'image/png')
+          return { width: 1200, height: 900, close() {} }
+        },
         fetch: async (url, init) => {
+          if (url === '/api/storage-upload-file?source=editor') {
+            assert.equal(init.body.get('file').type, 'image/png')
+            return Response.json({ shortUrl: 'https://s.mj.run/sample' })
+          }
           assert.equal(init.headers['X-CSRF-Protection'], '1')
           const body = init.body && JSON.parse(init.body)
           calls.push({ url, body })
@@ -130,4 +146,56 @@ test('异步查询展示未完成状态及空图片列表', async t => {
   const job = await (await request('images/jobs/job-1')).json()
   assert.equal(job.status, 'running')
   assert.deepEqual(job.data, [])
+})
+
+test('上传拒绝非图片，画布只接受已上传的编辑素材', async t => {
+  const { request, calls } = await setup(t)
+  assert.equal((await request('images/uploads', { image: 'data:text/html;base64,YQ==' })).status, 400)
+  assert.equal((await request('images/edits', { action: 'canvas', prompt: 'boat', edit_url: 'https://bad.invalid/a' })).status, 400)
+  assert.equal(calls.length, 0)
+})
+
+test('透明画布按尺寸和新版模型发送编辑请求', async t => {
+  const { request, calls } = await setup(t)
+  const res = await request('images/edits', { action: 'canvas', prompt: 'boat --v 9 --ar 1:1', width: 1200,
+    height: 900, edit_url: 'https://s.mj.run/sample', masked: true, async: true })
+  assert.equal(res.status, 202)
+  const payload = calls.at(-1).body
+  assert.equal(payload.t, 'edit_diffusion')
+  assert.equal(payload.imageWasEdited, true)
+  assert.equal(payload.prompt, 'boat --v 8.2 --ar 4:3 --edit https://s.mj.run/sample')
+})
+
+test('页面无需 fetch data URL 即可上传本地画布', async t => {
+  const { request } = await setup(t)
+  const res = await request('images/uploads', { image: 'data:image/png;base64,iVBORw0KGgo=' })
+  assert.deepEqual(await res.json(), { url: 'https://s.mj.run/sample', width: 1200, height: 900 })
+})
+
+test('从已登录页面读取预览，仅接受任务 ID 和有效索引', async t => {
+  const { request } = await setup(t)
+  const preview = await request('images/files/job-1/1?preview=1')
+  assert.equal(preview.headers.get('content-type'), 'image/webp')
+  assert.equal(await preview.text(), 'test')
+  assert.equal((await request('images/files/job-1/42')).status, 404)
+})
+
+test('V9 定向扩图使用 V8.2 透明画布，左扩保留右侧原图', async t => {
+  let rect
+  const { request, calls } = await setup(t, { prompt:'boat --v 9', draw: args => { rect = args } })
+  const res = await request('images/edits', { job_id:'job-1', action:'pan', direction:'left', prompt:'boats', async:true })
+  assert.equal(res.status, 202)
+  assert.ok(rect[0] > 0 && rect[1] < 8)
+  const payload = calls.at(-1).body
+  assert.equal(payload.t, 'edit_diffusion')
+  assert.match(payload.prompt, /--v 8\.2 .*--edit https:\/\/s\.mj\.run\/sample/)
+})
+
+test('V8.1 缩放扩图居中放置源图', async t => {
+  let rect
+  const { request, calls } = await setup(t, { draw: args => { rect = args } })
+  const res = await request('images/edits', { job_id:'job-1', action:'zoom', zoom:2, prompt:'boat --v 8.1', async:true })
+  assert.equal(res.status, 202)
+  assert.ok(rect[0] > 0 && rect[1] > 0)
+  assert.match(calls.at(-1).body.prompt, /--v 8\.1 /)
 })

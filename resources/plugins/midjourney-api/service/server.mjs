@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { submission } from './parameters.mjs'
+import { submission, uploadInput } from './parameters.mjs'
 import http from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -29,6 +29,10 @@ export function createServer({ bridge, log, interval = 3000 }) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY' })
       return res.end(readFileSync(new URL('../demo.html', import.meta.url)))
     }
+    if (get && path === '/editor.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
+      return res.end(readFileSync(new URL('../editor.js', import.meta.url)))
+    }
     if (get && path === '/health') return json({ status: 'ok', service: 'midjourney-api' })
     if (get && path === '/v1/models')
       return json({ object: 'list', data: [{ id: 'midjourney', object: 'model', owned_by: 'midjourney/image', created: 0 }] })
@@ -37,11 +41,14 @@ export function createServer({ bridge, log, interval = 3000 }) {
 
     const history = get && path === '/v1/images/history'
     const lookup = get && path.match(/^\/v1\/images\/jobs\/([\w-]+)$/)
+    const file = get && path.match(/^\/v1\/images\/files\/([\w-]+)\/([0-3])$/)
     const editing = path === '/v1/images/edits'
     const submit = req.method === 'POST' && (editing || path === '/v1/images/generations')
-    if (!history && !lookup && !submit) fail(404, '未知接口')
+    const upload = req.method === 'POST' && path === '/v1/images/uploads'
+    if (!file && !history && !lookup && !submit && !upload) fail(404, '未知接口')
     const body = parseJsonBody(req, raw)
-    const input = submit && submission(body, editing)
+    if (file) body.page_id = url.searchParams.get('page_id')
+    const input = upload ? uploadInput(body) : submit && submission(body, editing)
     const { page } = await pickAccount(req, body)
     async function call(action, args) {
       const result = await bridge.execute(page.id, `(${pageRequest})(${JSON.stringify(action)},${JSON.stringify(args)})`)
@@ -49,6 +56,14 @@ export function createServer({ bridge, log, interval = 3000 }) {
       if (!result || result.status) fail(result?.status || 502, 'Midjourney 请求失败 ' + action)
       return result
     }
+    if (file) {
+      const preview = url.searchParams.get('preview') === '1'
+      const { image } = await call('file', { id: file[1], index: Number(file[2]), preview })
+      res.writeHead(200, { 'content-type': preview ? 'image/webp' : 'image/png',
+        'cache-control': 'private, no-store', 'cross-origin-resource-policy': 'same-origin' })
+      return res.end(Buffer.from(image.split(',')[1], 'base64'))
+    }
+    if (upload) return json(await call('upload', input))
     if (history) {
       const limit = Number(url.searchParams.get('limit') ?? 20)
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) fail(400, 'limit 应为 1 到 100')
@@ -89,6 +104,6 @@ export function createServer({ bridge, log, interval = 3000 }) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const log = createLogger({ prefix: '[midjourney]', logFile: new URL('./service.log', import.meta.url) })
   const bridge = createCoreBridgeClient({ baseUrl: process.env.SESSIONBOX_API_URL,
-    token: process.env.SESSIONBOX_API_TOKEN, withExecute: true, timeoutMs: 90000 })
+    token: process.env.SESSIONBOX_API_TOKEN, withExecute: true, timeoutMs: 180000 })
   createServer({ bridge, log }).listen(19207, '127.0.0.1', () => log('listening 127.0.0.1:19207'))
 }

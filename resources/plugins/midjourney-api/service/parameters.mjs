@@ -57,7 +57,20 @@ function buildPrompt(body) {
   return prompt
 }
 
+export function uploadInput(body) {
+  const image = body.image
+  check(typeof image === 'string' && image.length <= 16 * 1024 * 1024 &&
+    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(image), '请上传 12 MiB 以内的 PNG、JPEG 或 WebP')
+  return { image }
+}
+
 function edit(body) {
+  if (body.action === 'canvas') {
+    check(/^https:\/\/s\.mj\.run\/[\w-]+$/.test(body.edit_url), '需要已上传的编辑素材')
+    const width = number(body.width, 1, 8192, 'width', true)
+    const height = number(body.height, 1, 8192, 'height', true)
+    return { t: 'canvas', newPrompt: buildPrompt(body), width, height, url: body.edit_url, masked: !!body.masked }
+  }
   const { action, job_id: id, index = 0, strength = 'subtle' } = body
   check(typeof id === 'string' && /^[\w-]+$/.test(id), '缺少有效 job_id')
   number(index, 0, 3, 'index', true)

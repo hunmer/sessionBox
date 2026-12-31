@@ -24,9 +24,14 @@ input[type=checkbox]{width:auto}#edit{border:1px solid #bcc4ee;background:#f7f8f
 article .grid:has(:only-child){grid-template-columns:1fr}article p{white-space:pre-wrap}
 small{color:#70798d}#status{margin:0 0 14px}#jobs{flex:1}
 @media(max-width:820px){main{grid-template-columns:1fr}header select{max-width:100%}}
+[hidden]{display:none!important}
+#studio{margin-bottom:16px}#stage{display:block;max-width:100%;max-height:55vh;margin:12px auto;touch-action:none;cursor:crosshair;background:repeating-conic-gradient(#ccd1dd 0 25%, #f8f9fc 0 50%) 0/20px 20px}
+#studio label{flex:1;min-width:96px}#studio input[type=range]{padding:0}
+#layers{flex:1}#studio .row{margin:8px 0}#tools{margin:0 0 12px}
 </style>
 <header><h1>Midjourney · Imagine</h1><select id="account" aria-label="会话"></select><button id="history">最近图片</button></header>
 <main><aside>
+<div class="row" id="tools"><button id="local">＋ 本地图片</button><input hidden type="file" multiple id="files" accept="image/jpeg,image/png,image/webp"><button id="resume" hidden>返回画布</button><button id="addSelected" hidden>加入画布</button></div>
 <div id="edit" hidden>
 <div class="row"><img alt="所选图片"><b></b><button id="clear">取消选择</button></div>
 <p><a target="_blank" rel="noopener">原图 ↗</a> <button id="reference">用作参考图</button> <button id="style">用作风格</button></p>
@@ -62,6 +67,17 @@ small{color:#70798d}#status{margin:0 0 14px}#jobs{flex:1}
 </aside><section>
 <nav><input id="jobs" placeholder="输入任务 ID 继续查询"><button id="query">查询任务</button></nav>
 <p id="status" role="status"></p>
+<article id="studio" hidden>
+<div class="row"><b>画布编辑</b><small id="dims"></small><button id="export">导出 PNG</button><button id="closeStudio">清空画布</button></div>
+<canvas id="stage"></canvas>
+<div class="row"><select id="tool" aria-label="画布工具"><option value="erase">擦除 · 重绘区域</option><option value="restore">恢复</option><option value="move">移动图层</option></select>
+<label>笔刷直径<input id="brush" type="range" min="4" max="500" value="100"></label><button id="undo">撤销笔画</button><button id="resetMask">清除蒙版</button></div>
+<div class="row"><select id="layers" aria-label="当前图层"></select><button id="raise">上移</button><button id="lower">下移</button><button id="toggleLayer">隐藏</button><button id="removeLayer">删除</button></div>
+<div class="row"><label>缩放<input id="scale" type="range" min="5" max="300"></label><label>角度<input id="rotate" type="range" min="-180" max="180"></label><label>不透明度<input id="opacity" type="range" min="0" max="100"></label></div>
+<p>首张图决定画布大小。继续添加图片可叠加图层，棋盘格区域将由模型补绘。提交时上传合成图，图层仅保留在本页。</p>
+<div class="row"><select id="target" aria-label="上传用途"><option value="image_url">构图参考</option><option value="style_url">风格参考</option><option value="omni_url">主体参考</option></select><button id="uploadRef">上传为参考图</button></div>
+<small>画布使用 V8.2，可切换 V8.1 或 Niji 8。画幅由画布决定。</small>
+</article>
 <div id="gallery"></div>
 </section></main>
 <script>
@@ -82,6 +98,7 @@ for (const [name,title] of [['image','构图'],['style','风格'],['omni','主�
 
 function actionChanged() {
   const action = selected && $('action').value
+  $('addSelected').hidden = !selected
   $('edit').hidden = !selected
   $('composer').hidden = ['vary','upscale','reroll'].includes(action)
   for (const el of $('composer').querySelectorAll('input,textarea,select')) el.disabled = $('composer').hidden
@@ -89,7 +106,7 @@ function actionChanged() {
   $('strength').replaceChildren(new Option('轻微','subtle'), action === 'upscale' ? new Option('创意','creative') : new Option('强烈','strong'))
   $('zoomBox').hidden = action !== 'zoom'
   $('panBox').hidden = action !== 'pan'
-  $('send').textContent = selected ? $('action').selectedOptions[0].text : '生成一组'
+  $('send').textContent = selected ? $('action').selectedOptions[0].text : $('studio').hidden ? '生成一组' : '提交画布重绘'
 }
 $('action').onchange = actionChanged
 function clearSelection() {
@@ -111,7 +128,7 @@ function reuse(prompt) {
   form.reset()
   const aliases = { ar:'aspect_ratio', aspect:'aspect_ratio', v:'version', s:'stylize', q:'quality',
     c:'chaos', w:'weird', iw:'image_weight', sw:'style_weight', ow:'omni_weight', sref:'style_url', oref:'omni_url' }
-  const parts = (prompt || '').split(/\s+--/)
+  const parts = (prompt || '').replace(/--edit\s+\S+/gi, '').trim().split(/\s+--/)
   let text = parts.shift()
   for (const part of parts) {
     const [flag, ...words] = part.trim().split(/\s+/)
@@ -147,15 +164,16 @@ function render(job) {
     const image = new Image()
     image.alt = button.title
     image.loading = 'lazy'
-    image.src = url.replace(/\.png$/, '_640_N.webp')
-    image.onerror = () => { image.onerror = null; image.src = url }
+    const local = '/v1/images/files/' + encodeURIComponent(job.id) + '/' + index + '?page_id=' + encodeURIComponent($('account').value)
+    image.src = local + '&preview=1'
+    image.onerror = () => { image.onerror = null; image.src = local }
     button.append(image)
     button.onclick = () => {
       clearSelection()
-      selected = { job_id:job.id, index, url }
+      selected = { job_id:job.id, index, url, local }
       button.ariaPressed = 'true'
       $('edit').querySelector('img').src = image.src
-      $('edit').querySelector('a').href = url
+      $('edit').querySelector('a').href = local
       $('edit').querySelector('b').textContent = '第 ' + (index+1) + ' 张'
       reuse(job.prompt)
       actionChanged()
@@ -185,9 +203,9 @@ async function request(path, body) {
   return data
 }
 async function run(fn) {
-  for (const id of ['send','account','history','query']) $(id).disabled = true
+  for (const id of ['send','account','history','query','uploadRef']) $(id).disabled = true
   try { await fn() } catch (e) { say(e.message) }
-  finally { for (const id of ['send','account','history','query']) $(id).disabled = false }
+  finally { for (const id of ['send','account','history','query','uploadRef']) $(id).disabled = false }
 }
 async function poll(id, submitted) {
   if (!/^[\w-]+$/.test(id)) throw Error('任务 ID 无效')
@@ -216,6 +234,7 @@ $('history').onclick = () => run(async () => {
   say('最近图片 · 点击图片继续操作')
 })
 $('account').onchange = () => {
+  studio.reset()
   clearSelection()
   form.reset()
   $('gallery').replaceChildren()
@@ -231,7 +250,12 @@ form.onsubmit = event => {
       const type = fields[name].type
       body[name] = type === 'checkbox' ? true : (type === 'number' || name === 'quality') ? Number(value) : value
     }
-    if (selected) {
+    const editing = !!selected || !$('studio').hidden
+    if (!selected && editing) {
+      if (!body.prompt?.trim()) throw Error('请填写重绘提示词')
+      const result = await studio.upload()
+      Object.assign(body, { action:'canvas', edit_url:result.url, width:result.width, height:result.height, masked:result.masked })
+    } else if (selected) {
       const action = $('action').value
       Object.assign(body, { job_id:selected.job_id, index:selected.index, action })
       if (!$('strengthBox').hidden) body.strength = $('strength').value
@@ -239,7 +263,7 @@ form.onsubmit = event => {
       if (action === 'pan') Object.assign(body, { direction:$('direction').value, fraction:Number($('fraction').value) })
     }
     say('提交中…')
-    const { id } = await request(selected ? 'images/edits' : 'images/generations', body)
+    const { id } = await request(editing ? 'images/edits' : 'images/generations', body)
     say('已提交 ' + id)
     await poll(id,true)
   })
@@ -250,4 +274,5 @@ run(async () => {
   say($('account').length ? '可生成新图片或查看最近图片' : '请在 SessionBox 打开并登录 Midjourney 后刷新')
 })
 </script>
+<script src="/editor.js"></script>
 </html>
