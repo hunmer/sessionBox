@@ -22,6 +22,7 @@ import {
 import { appendFileSync } from 'node:fs'
 import { midjourneyLoginPage } from '../services/external-auth-domains'
 import { verifyMidjourneyLogin } from '../services/external-auth-verification'
+import { storageComparison, type StorageCounts } from '../services/external-auth-diagnostics'
 
 function describeAuthUrl(value?: string): string | undefined {
   if (!value) return undefined
@@ -64,7 +65,6 @@ async function handleExternalAuthSync(
   }
 
   const page = info.pageId ? getPageById(info.pageId) : undefined
-  const syncAuth = phase === 'complete' ? completeExternalBrowserAuth : startExternalBrowserAuth
   const sitePage = midjourneyLoginPage(info.url, info.lastNonAuthUrl, page?.url)
   const returnUrl = sitePage || info.lastNonAuthUrl || page?.url
   writeExternalAuthIpcLog('resolved-input', {
@@ -80,7 +80,11 @@ async function handleExternalAuthSync(
     returnUrl: describeAuthUrl(returnUrl),
     webContentsDestroyed: wc.isDestroyed()
   })
-  const result = await syncAuth(browser, sitePage || info.url, wc.session, info.containerId, returnUrl, operationId)
+  let externalStorage: StorageCounts | undefined
+  const args = [browser, sitePage || info.url, wc.session, info.containerId, returnUrl, operationId] as const
+  const result = phase === 'complete'
+    ? await completeExternalBrowserAuth(...args, sample => { externalStorage = sample })
+    : await startExternalBrowserAuth(...args)
   writeExternalAuthIpcLog('service-result', {
     operationId, elapsedMs: Date.now() - startedAt, ok: result.ok, pending: result.pending, cookieCount: result.cookieCount
   })
@@ -99,6 +103,10 @@ async function handleExternalAuthSync(
     }
     if (resumeUrl?.startsWith('https://www.midjourney.com/')) {
       const observation = await verifyMidjourneyLogin(wc)
+      writeExternalAuthIpcLog('storage-comparison', {
+        operationId, tabId, containerId: info.containerId, browser, status: observation.status,
+        ...storageComparison(externalStorage, observation)
+      })
       result.loginStatus = observation.status
       writeExternalAuthIpcLog('login-verification', {
         operationId, tabId, containerId: info.containerId, browser, elapsedMs: Date.now() - startedAt,

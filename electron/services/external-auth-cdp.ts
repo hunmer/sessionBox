@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { app, type CookiesSetDetails, type Session } from 'electron'
 import { isGoogleLoginHost } from './external-auth-domains'
 import { waitForBrowserExit } from './external-auth-process'
+import { cookieFailure, sampleExternalStorage, type StorageCounts } from './external-auth-diagnostics'
 
 import type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
 export type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
@@ -397,15 +398,19 @@ async function importCookies(
     && [...hostnames].some((hostname) => cookieMatchesHost(cookie.domain, hostname))
   )
   let imported = 0
+  const failures: Record<string, number> = {}
   writeExternalAuthLog('cookies-selected', { ...context, selected: selected.length, hostnames: [...hostnames] })
   for (const cookie of selected) {
     try {
       await targetSession.cookies.set(toElectronCookie(cookie))
       imported++
-    } catch { /* 汇总失败数量，避免记录单条 Cookie 或异常中的敏感信息。 */ }
+    } catch (error) {
+      const reason = cookieFailure(error)
+      failures[reason] = (failures[reason] || 0) + 1
+    }
   }
   if (imported > 0) await targetSession.cookies.flushStore()
-  writeExternalAuthLog('cookies-imported', { ...context, imported, skipped: selected.length - imported })
+  writeExternalAuthLog('cookies-imported', { ...context, imported, skipped: selected.length - imported, failures })
   return imported
 }
 
@@ -541,7 +546,8 @@ export async function completeExternalBrowserAuth(
   targetSession: Session,
   containerId: string,
   originalSiteUrl?: string,
-  operationId?: string
+  operationId?: string,
+  onStorageSample?: (sample: StorageCounts) => void
 ): Promise<ExternalAuthResult> {
   const profileDir = getProfileDir(browser, containerId)
   const context = { operationId, phase: 'complete', browser, profileDir }
@@ -572,6 +578,11 @@ export async function completeExternalBrowserAuth(
     const hostnames = resolveTargetHostnames(authUrl, originalSiteUrl)
     writeExternalAuthLog('target-hostnames', { ...context, seedUrl: describeAuthUrl(seedUrl), hostnames: [...hostnames] })
     const cookieCount = await importCookies(targetSession, result.cookies || [], hostnames, context)
+    if (seedUrl?.startsWith('https://www.midjourney.com/')) {
+      const sample = await sampleExternalStorage(client)
+      writeExternalAuthLog('external-storage', { operationId, containerId, browser, ...sample })
+      onStorageSample?.(sample)
+    }
     if (cookieCount === 0) {
       return { ok: false, error: '没有找到目标网站的登录 Cookie，请确认登录已完成并关闭外部浏览器。' }
     }
