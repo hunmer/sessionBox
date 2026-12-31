@@ -1,8 +1,9 @@
-import { app, type Session } from 'electron'
+import { app, type Session, type WebContents } from 'electron'
+import { join } from 'node:path'
 
-// 跟随实际内核版本，升级 Electron 后 UA 自动保持最新
-// （Google 登录风控会拦截版本过旧的浏览器，不能写死版本号）
+// 桌面 Chrome 的普通 UA 只保留主版本，完整版本由高熵 Client Hints 提供。
 const CHROME_VERSION = process.versions.chrome
+const CHROME_MAJOR = CHROME_VERSION?.split('.')[0]
 
 const PLATFORM_UA =
   process.platform === 'darwin'
@@ -12,7 +13,7 @@ const PLATFORM_UA =
       : 'X11; Linux x86_64'
 
 // 标准 Chrome UA（不含 Electron/应用名标识）
-const CHROME_UA = `Mozilla/5.0 (${PLATFORM_UA}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`
+const CHROME_UA = `Mozilla/5.0 (${PLATFORM_UA}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`
 
 // 移动端 Chrome UA
 const MOBILE_CHROME_UA = `Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Mobile Safari/537.36`
@@ -37,11 +38,53 @@ export function getMobileUserAgent(): string {
   return MOBILE_CHROME_UA
 }
 
+const desktopPlatform =
+  process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'
+
+function chromeBrands(version: string) {
+  return [
+    { brand: 'Chromium', version },
+    { brand: 'Google Chrome', version },
+    { brand: 'Not_A Brand', version: version.includes('.') ? '8.0.0.0' : '8' }
+  ]
+}
+
+// 区分仅维持 UA 的连接与用户主动调试，避免所有后台标签都无法休眠。
+export const uaDebuggers = new WeakSet<Electron.Debugger>()
+
+export function applyUserAgent(wc: WebContents, userAgent = CHROME_UA): void {
+  wc.setUserAgent(userAgent)
+  if (userAgent !== CHROME_UA || wc.debugger.isAttached()) return
+
+  const debuggerApi = wc.debugger
+  try {
+    debuggerApi.attach('1.3')
+    uaDebuggers.add(debuggerApi)
+    debuggerApi.once('detach', () => uaDebuggers.delete(debuggerApi))
+    // 先排入命令再导航。新建视图在首次导航前可能没有渲染进程，不能在此等待。
+    void debuggerApi.sendCommand('Emulation.setUserAgentOverride', {
+      userAgent,
+      userAgentMetadata: {
+        brands: chromeBrands(CHROME_MAJOR),
+        fullVersionList: chromeBrands(CHROME_VERSION),
+        fullVersion: CHROME_VERSION,
+        platform: desktopPlatform,
+        platformVersion: process.getSystemVersion(),
+        architecture: process.arch.startsWith('arm') ? 'arm' : 'x86',
+        model: '',
+        mobile: false
+      }
+    }).catch(error => {
+      if (uaDebuggers.delete(debuggerApi) && debuggerApi.isAttached()) debuggerApi.detach()
+      if (!wc.isDestroyed()) console.warn('[UserAgent] 设置浏览器品牌失败', error.message)
+    })
+  } catch (error) {
+    console.warn('[UserAgent] 无法设置浏览器品牌', error)
+  }
+}
+
 // ===== Client Hints 改写 =====
-// Chromium 发出的 Sec-CH-UA* 请求头只含 "Chromium" 品牌且版本为真实内核版本，
-// 与伪装后的 Chrome UA 不一致，Google 登录风控据此识别并拦截嵌入式浏览器
-// （报"此浏览器或应用可能不安全"）。这里按每个请求的 User-Agent
-// 生成匹配的 Client Hints，只改写请求里已存在的头，不新增。
+// 默认桌面请求补齐三个低熵提示。高熵字段只在内核已经发送时更新。
 interface HintIdentity {
   brands: string
   fullVersionList: string
@@ -58,7 +101,7 @@ function buildHintIdentity(userAgent: string): HintIdentity | null {
 
   const parts = match[1].split('.')
   while (parts.length < 4) parts.push('0')
-  const fullVersion = parts.join('.')
+  const fullVersion = userAgent === CHROME_UA ? CHROME_VERSION : parts.join('.')
   const major = parts[0]
 
   let platform = '"Windows"'
@@ -74,10 +117,12 @@ function buildHintIdentity(userAgent: string): HintIdentity | null {
     platform = '"Linux"'
   }
 
+  const format = (version: string) =>
+    chromeBrands(version).map(b => `"${b.brand}";v="${b.version}"`).join(', ')
   return {
-    brands: `"Chromium";v="${major}", "Google Chrome";v="${major}", "Not_A Brand";v="8"`,
-    fullVersionList: `"Chromium";v="${fullVersion}", "Google Chrome";v="${fullVersion}", "Not_A Brand";v="8.0.0.0"`,
-    fullVersion,
+    brands: format(major),
+    fullVersionList: format(fullVersion),
+    fullVersion: `"${fullVersion}"`,
     mobile: /Android|iPhone|iPad|Mobile/.test(userAgent) ? '?1' : '?0',
     platform,
     platformVersion,
@@ -85,11 +130,19 @@ function buildHintIdentity(userAgent: string): HintIdentity | null {
   }
 }
 
+const desktopIdentity = buildHintIdentity(CHROME_UA)
+
 function rewriteClientHints(
   headers: Record<string, string>,
   identity: HintIdentity
 ): Record<string, string> {
   const rewritten = { ...headers }
+  if (identity === desktopIdentity) {
+    const names = new Set(Object.keys(headers).map(name => name.toLowerCase()))
+    if (!names.has('sec-ch-ua')) rewritten['Sec-CH-UA'] = identity.brands
+    if (!names.has('sec-ch-ua-platform')) rewritten['Sec-CH-UA-Platform'] = identity.platform
+    if (!names.has('sec-ch-ua-mobile')) rewritten['Sec-CH-UA-Mobile'] = identity.mobile
+  }
   for (const name of Object.keys(rewritten)) {
     switch (name.toLowerCase()) {
       case 'sec-ch-ua':
@@ -125,14 +178,18 @@ const hintsInstalled = new WeakSet<Session>()
  * 注意：Electron 每个 session 只允许一个 onBeforeSendHeaders 监听，
  * 后注册的会整体覆盖，勿在其他模块对同一 session 再注册
  */
-export function installClientHintsRewrite(ses: Session): void {
+export function installClientHintsRewrite(ses: Session, preload = join(__dirname, '../preload/user-agent.js')): void {
   if (hintsInstalled.has(ses)) return
+  for (const type of ['frame', 'service-worker'] as const) {
+    ses.registerPreloadScript({ type, filePath: preload })
+  }
   hintsInstalled.add(ses)
 
-  ses.webRequest.onBeforeSendHeaders({ urls: ['https://*/*'] }, (details, callback) => {
+  const urls = ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*']
+  ses.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
     const headers = details.requestHeaders
     const ua = headers['User-Agent'] ?? headers['user-agent']
-    const identity = ua ? buildHintIdentity(ua) : null
+    const identity = ua === CHROME_UA ? desktopIdentity : ua && buildHintIdentity(ua)
     callback({
       requestHeaders: identity ? rewriteClientHints(headers, identity) : headers
     })

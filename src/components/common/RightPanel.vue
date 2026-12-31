@@ -59,9 +59,10 @@ const snifferOpen = ref(false)
 const pluginOpen = ref(false)
 const debuggerOpen = ref(false)
 
-function openDebugger() {
+function openDebugger(presetId?: string) {
   debuggerOpen.value = false
-  chatUIStore.toggleDebuggerPanel()
+  if (presetId) chatUIStore.pendingDebuggerPresetId = presetId
+  if (!chatUIStore.isDebuggerPanelVisible) chatUIStore.toggleDebuggerPanel()
 }
 
 function openFullPage(site: string) {

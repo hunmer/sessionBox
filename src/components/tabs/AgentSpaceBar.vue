@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Bot, ChevronUp, Hand, LayoutGrid, Square } from 'lucide-vue-next'
-import { toast } from 'vue-sonner'
-import type { SpaceControl } from '../../../shared/mcp'
+import { computed } from 'vue'
+import { Bot, ChevronUp, LayoutGrid } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger
@@ -15,29 +13,15 @@ const mcp = useMcpStore()
 const tabs = useTabStore()
 const workspaces = useWorkspaceStore()
 const current = computed(() => mcp.spaces.find(s => s.workspaceId === workspaces.activeWorkspaceId))
-const pending = ref(false)
 const emit = defineEmits<{ overview: [] }>()
-
-async function control(action: SpaceControl) {
-  const space = current.value
-  if (!space || pending.value) return
-  pending.value = true
-  try {
-    await window.api.mcp.control(space.workspaceId, action)
-    if (action === 'takeover' && current.value?.workspaceId === space.workspaceId && tabs.activeTabId !== space.tabId) {
-      await mcp.activateSpace(space)
-    }
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '切换控制权失败')
-  } finally {
-    pending.value = false
-  }
-}
 </script>
 
 <template>
-  <!-- 保留独立高度，避免被原生 WebContentsView 遮挡。 -->
-  <div class="flex h-10 shrink-0 items-center gap-2 border-t bg-muted/40 px-2 text-xs">
+  <!-- 控制按钮在任务页内，底栏仅用于切换和找回后台任务。 -->
+  <div
+    v-if="mcp.spaces.length > 1 || tabs.activeTabId !== current?.tabId"
+    class="flex h-10 shrink-0 items-center gap-2 border-t bg-muted/40 px-2 text-xs"
+  >
     <DropdownMenu>
       <DropdownMenuTrigger as-child>
         <Button
@@ -92,30 +76,6 @@ async function control(action: SpaceControl) {
         class="shrink-0"
         :class="current.control === 'agent' ? 'text-blue-600 dark:text-blue-400' : 'text-amber-600 dark:text-amber-400'"
       >{{ current.control === 'agent' ? 'Agent 操作中' : '由你控制' }}</span>
-      <Button
-        variant="outline"
-        size="sm"
-        class="h-7 text-xs"
-        :disabled="pending"
-        @click="control(current.control === 'agent' ? 'takeover' : 'resume')"
-      >
-        <component
-          :is="current.control === 'agent' ? Hand : Bot"
-          class="size-3.5"
-        />
-        {{ current.control === 'agent' ? '接管' : '交还 Agent' }}
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="h-7 text-xs text-destructive hover:text-destructive"
-        title="停止 Agent，保留工作区"
-        :disabled="pending"
-        @click="control('stop')"
-      >
-        <Square class="size-3 fill-current" />
-        停止
-      </Button>
     </template>
     <button
       v-else-if="mcp.spaces.length"

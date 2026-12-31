@@ -249,6 +249,7 @@ export function setupEventForwarding(
   wc.on('did-navigate', (_event, url) => {
     trackLoginNavigation(url)
     const entry = views.get(tabId)
+    if (entry?.view === view) entry.hasPlayedMedia = false
     if (entry && !redirectingToGoogle) {
       entry.lastNonAuthUrl = url
       if (!entry.googleLoginWindow && entry.googleLogin?.mode !== 'chrome') entry.googleLogin = undefined
@@ -342,6 +343,11 @@ export function setupEventForwarding(
   wc.on('input-event', (_event, input) => {
     if (input.type !== 'mouseDown') return
     notifyTabFocused()
+  })
+
+  wc.on('media-started-playing', () => {
+    const entry = views.get(tabId)
+    if (entry?.view === view) entry.hasPlayedMedia = true
   })
 
   // 右键菜单
@@ -484,6 +490,36 @@ function buildContextMenuItems(
     items.push({
       label: '复制链接地址',
       click: () => clipboard.writeText(params.linkURL)
+    })
+  }
+
+  const { frame, mediaFlags } = params
+  if (params.mediaType === 'video' && frame &&
+      (mediaFlags.canShowPictureInPicture || mediaFlags.isShowingPictureInPicture)) {
+    const exit = mediaFlags.isShowingPictureInPicture
+    const token = frame.frameToken
+    items.push({
+      label: exit ? '退出画中画' : '画中画播放',
+      click: async () => {
+        const wc = views.get(tabId)?.view.webContents
+        if (!wc || wc.isDestroyed() || frame.isDestroyed() || frame.detached ||
+            frame.frameToken !== token || frame.top !== wc.mainFrame) return
+        // 在命中的框架中执行，保留播放器的登录态、媒体流和站点权限策略。
+        const script = exit
+          ? 'document.pictureInPictureElement && document.exitPictureInPicture()'
+          : `(async () => {
+              const videos = document.querySelectorAll('video')
+              const video = videos.length === 1 ? videos[0] : document.querySelector('video:hover')
+              if (video && !video.disablePictureInPicture) await video.requestPictureInPicture()
+            })()`
+        try {
+          await frame.executeJavaScript(script, true)
+        } catch (error) {
+          console.warn('[WebviewManager] picture-in-picture failed', {
+            tabId, exit, reason: error instanceof Error ? error.name : 'unknown'
+          })
+        }
+      }
     })
   }
 

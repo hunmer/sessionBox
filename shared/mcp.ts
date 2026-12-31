@@ -6,3 +6,9 @@ export interface AgentSpace {
 }
 
 export type SpaceControl = 'takeover' | 'resume' | 'stop'
+
+export type CursorOptions = {
+  humanize: boolean
+  cursorSpeed: number
+  idleMotion: boolean
+}

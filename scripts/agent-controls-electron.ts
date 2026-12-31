@@ -22,6 +22,9 @@ async function waitFor(check: () => boolean | Promise<boolean>, reason: string) 
 app.whenReady().then(async () => {
   const { AgentControls } = await import('../electron/services/webview/agent-controls.ts')
   const win = new BrowserWindow({ show: false, frame: false, width: 1024, height: 680 })
+  // 原生子视图需要一个可提交帧的宿主，不激活测试窗口。
+  win.setOpacity(0.01)
+  win.showInactive()
   const page = new WebContentsView()
   win.contentView.addChildView(page)
   const wide = { x: 117, y: 52, width: 864, height: 580 }
@@ -32,7 +35,10 @@ app.whenReady().then(async () => {
   ))
   const actions: string[] = []
   const count = win.contentView.children.length
-  const controls = new AgentControls(win, action => actions.push(action))
+  const controls = new AgentControls(win, action => {
+    actions.push(action)
+    if (action === 'stop') controls.destroy()
+  })
   mkdirSync('tmp', { recursive: true })
 
   async function check(bounds: Electron.Rectangle, mode: 'agent' | 'user', action: string) {
@@ -64,10 +70,13 @@ app.whenReady().then(async () => {
       })()
     `)
     assert.ok(point, '按钮应完整可见')
+    // 等原生子视图提交布局变化后的首帧。
+    await delay(120)
     const image = await wc.capturePage()
     assert.ok(!image.isEmpty())
-    writeFileSync(`tmp/agent-controls-${action}.png`, image.toPNG())
+    writeFileSync(`tmp/agent-controls-${mode}-${bounds.width}.png`, image.toPNG())
     const previous = actions.length
+    wc.sendInputEvent({ type: 'mouseMove', ...point })
     for (const type of ['mouseDown', 'mouseUp'] as const) {
       wc.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 })
     }
@@ -77,12 +86,16 @@ app.whenReady().then(async () => {
     return wc
   }
 
-  await check(wide, 'agent', 'takeover')
-  await check(narrow, 'user', 'resume')
+  const first = await check(wide, 'agent', 'takeover')
+  controls.hide()
+  assert.equal(win.contentView.children.at(-1)?.getVisible(), false)
+  assert.equal(await check(narrow, 'user', 'resume'), first, '关闭菜单后复用原控制条')
   const wc = await check(wide, 'agent', 'stop')
-  controls.destroy()
   assert.equal(win.contentView.children.length, count)
   await waitFor(() => wc.isDestroyed(), '取消后应销毁控制栏')
+  // 重新进入已交给用户的任务页，首帧应可交还，取消也必须有效。
+  await check(wide, 'user', 'stop')
+  assert.equal(win.contentView.children.length, count)
   assert.ok(!page.webContents.isDestroyed())
   page.webContents.close()
   win.destroy()

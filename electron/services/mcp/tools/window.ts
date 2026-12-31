@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron'
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ToolContext } from '../types'
+import { webUrl } from '../spaces'
 
 /** 成功响应 */
 function ok(data: Record<string, unknown>) {
@@ -38,6 +39,7 @@ export function registerWindowTools(server: McpServer, ctx: ToolContext): number
     },
     async ({ url, containerId, title, width, height }) => {
       try {
+        url = webUrl(url)
         const partition = containerId
           ? `persist:container-${containerId}`
           : undefined
@@ -75,7 +77,8 @@ export function registerWindowTools(server: McpServer, ctx: ToolContext): number
       try {
         const win = findWindow(windowId)
         if (!win) return err(`Window ${windowId} not found or destroyed`)
-        void win.webContents.loadURL(url)
+        if (win === ctx.mainWindow) return err('Cannot navigate the SessionBox main window')
+        void win.webContents.loadURL(webUrl(url))
         return ok({ windowId, url })
       } catch (error: any) {
         return err(error?.message ?? String(error))

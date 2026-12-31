@@ -100,16 +100,10 @@ async function waitForSourceUrl(targetWc: WebContents, expectedUrl: string, time
   throw new Error(`页面地址未匹配: 当前 ${targetWc.getURL()}，期望 ${expectedUrl}`)
 }
 
-async function attachDebugger(targetWc: WebContents): Promise<void> {
-  try {
-    const result = targetWc.debugger.attach('1.3') as unknown
-    if (result && typeof (result as Promise<void>).then === 'function') {
-      await (result as Promise<void>)
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (!message.includes('already attached')) throw error
-  }
+function attachDebugger(targetWc: WebContents): boolean {
+  if (targetWc.debugger.isAttached()) return false
+  targetWc.debugger.attach('1.3')
+  return true
 }
 
 function detachDebugger(targetWc: WebContents): void {
@@ -440,7 +434,7 @@ async function executeStep(targetWc: WebContents, step: ActionStep, options: Act
 })();
     `)
     if (point && typeof point.x === 'number' && typeof point.y === 'number') {
-      await attachDebugger(targetWc)
+      const attached = attachDebugger(targetWc)
       try {
         await targetWc.debugger.sendCommand('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
@@ -449,7 +443,7 @@ async function executeStep(targetWc: WebContents, step: ActionStep, options: Act
           button: 'none'
         })
       } finally {
-        detachDebugger(targetWc)
+        if (attached) detachDebugger(targetWc)
       }
     }
     await delay(Math.max(options.settleMs, 500))
@@ -508,7 +502,7 @@ async function executeStep(targetWc: WebContents, step: ActionStep, options: Act
     const files = options.fileSelectionCache.get(cacheKey) || await chooseFilesForStep(step)
     options.fileSelectionCache.set(cacheKey, files)
 
-    await attachDebugger(targetWc)
+    const attached = attachDebugger(targetWc)
 
     try {
       const documentResult = await targetWc.debugger.sendCommand('DOM.getDocument', { depth: -1, pierce: true }) as any
@@ -524,7 +518,7 @@ async function executeStep(targetWc: WebContents, step: ActionStep, options: Act
       if (!nodeId) throw new Error('文件输入元素未找到')
       await targetWc.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files })
     } finally {
-      detachDebugger(targetWc)
+      if (attached) detachDebugger(targetWc)
     }
 
     await targetWc.executeJavaScript(`

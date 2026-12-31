@@ -470,13 +470,8 @@ async function navigateAction(ctx: TabStoreContext, tabId: string, url: string) 
 }
 
 async function openInternalPageAction(ctx: TabStoreContext, path: string) {
-  const url = `sessionbox://${path}`
-  const activeTabVal = ctx.tabs.value.find((t) => t.id === ctx.activeTabId.value) ?? null
-  if (activeTabVal) {
-    await navigateAction(ctx, activeTabVal.id, url)
-  } else {
-    await createTabForSiteAction(ctx, url)
-  }
+  // 主进程按内部 URL 复用已有标签，避免覆盖当前网页。
+  await createTabForSiteAction(ctx, `sessionbox://${path}`)
 }
 
 async function zoomInAction(ctx: TabStoreContext, tabId: string) {

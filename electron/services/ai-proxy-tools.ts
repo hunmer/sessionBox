@@ -471,6 +471,7 @@ export async function executeRecordingTool(name: string, args: Record<string, un
       item.updatedAt = Date.now(); writeFileSync(filePath, JSON.stringify(item, null, 2), 'utf8'); return { success: true, id, name: item.name, stepCount: item.stepCount }
     }
     if (name === 'execute_recording') {
+      if (item.kind === 'web-workflow') return { error: '请在「网页调试与录制」中填写流程表单后执行' }
       const tabId = String(args.tabId || webviewManager.getActiveTabId() || '')
       const wc = getWebContentsFromManager(tabId)
       if (!wc) return { error: '目标标签页不存在' }

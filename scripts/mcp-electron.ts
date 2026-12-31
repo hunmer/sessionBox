@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { clearPointer, runAction, snapshot } from '../electron/services/mcp/page-actions.ts'
 import { setAgentGlow } from '../electron/services/webview/agent-glow.ts'
+import { setAgentPointer } from '../electron/services/webview/agent-cursor.ts'
 
 const require = createRequire(import.meta.url)
 const { app, BrowserWindow, WebContentsView, screen } = require('electron') as typeof import('electron')
@@ -30,9 +31,19 @@ async function check(wc: Electron.WebContents, scale: number) {
   await setAgentGlow(wc, true)
   assert.equal(await isolated('globalThis.__sessionBoxGlow === firstGlow'), true)
   assert.equal(await content(), before)
-  const run = (action: Parameters<typeof runAction>[1]) => runAction(wc, action, () => {}, scale)
   for (const zoom of [1, 1.25]) {
     wc.setZoomFactor(zoom)
+    const options = { humanize: zoom === 1, cursorSpeed: 1, idleMotion: zoom === 1 }
+    const run = (action: Parameters<typeof runAction>[1]) => runAction(wc, action, () => {}, scale, options)
+    const beforePointer = await content()
+    await setAgentPointer(wc, true, options)
+    const pointer = () => isolated('!!globalThis.__sessionBoxCursor?.host.isConnected')
+    assert.equal(await pointer(), true)
+    assert.equal(await isolated('getComputedStyle(globalThis.__sessionBoxCursor.host).pointerEvents'), 'none')
+    const reduce = await isolated('matchMedia("(prefers-reduced-motion: reduce)").matches')
+    assert.equal(await isolated('globalThis.__sessionBoxCursor.arrow.parentElement.getAnimations().length > 0'),
+      options.idleMotion && !reduce)
+    assert.equal(await content(), beforePointer)
     const state = await snapshot(wc)
     const [input, button, link] = state.match(/@\w+\.\w+/g) ?? []
     assert.ok(input && button && link, '隐藏标签需要非零视口')
@@ -40,6 +51,12 @@ async function check(wc: Electron.WebContents, scale: number) {
     await run({ op: 'fill', ref: input, text })
     await run({ op: 'press', key: 'Enter' })
     await run({ op: 'click', ref: button })
+    // 隐藏的页面可能不推进动画帧。切回时应恢复最后操作的目标位置。
+    const target = await isolated('(({ x, y }) => ({ x, y }))(globalThis.__sessionBoxPoint)')
+    await setAgentPointer(wc, false)
+    await setAgentPointer(wc, true, options)
+    const pos = await isolated('globalThis.__sessionBoxCursor.position()')
+    assert.ok(Math.hypot(pos.x - target.x, pos.y - target.y) < 1, '切回页面不应重置指针位置')
     assert.equal(await wc.executeJavaScript('window.pressed'), 'Enter')
     assert.equal(await wc.executeJavaScript("document.querySelector('h1').textContent"), text)
     await run({ op: 'click', ref: link })
@@ -47,7 +64,6 @@ async function check(wc: Electron.WebContents, scale: number) {
     await run({ op: 'scroll', dy: 350 })
     assert.equal(await wc.executeJavaScript('scrollY'), 350)
     await run({ op: 'scroll', dy: -350 })
-    const pointer = () => isolated('!!globalThis.__sessionBoxCursor?.host.isConnected')
     assert.equal(await pointer(), true)
     clearPointer(wc)
     assert.equal(await pointer(), false)

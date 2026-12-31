@@ -1,7 +1,23 @@
-import { ipcRenderer } from 'electron'
+import { ipcRenderer, webUtils } from 'electron'
+import type { WorkflowResume } from '../../shared/workflow'
 
 export function createDebuggerApi() {
   return {
+    runWorkflow: (wcId: number, presetId: string, values: Record<string, string | boolean | File> = {}, preview = true, token?: string):
+      Promise<{ success: boolean; message: string; resume?: WorkflowResume }> => {
+      const files: string[] = []
+      const data = Object.fromEntries(Object.entries(values).map(([key, value]) => {
+        if (typeof value !== 'object' || !value) return [key, value]
+        files.push(key)
+        return [key, webUtils.getPathForFile(value)]
+      }))
+      return ipcRenderer.invoke('debugger:run-workflow', wcId, presetId, data, preview, files, token)
+    },
+    onWorkflowProgress: (callback: (wcId: number, message: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, wcId: number, message: string) => callback(wcId, message)
+      ipcRenderer.on('on:debugger:workflow-progress', handler)
+      return () => ipcRenderer.removeListener('on:debugger:workflow-progress', handler)
+    },
     getTabs: (): Promise<any[]> => ipcRenderer.invoke('debugger:get-tabs'),
     getActionRun: (wcId: number): Promise<any> => ipcRenderer.invoke('debugger:get-action-run', wcId),
     clearActionSteps: (wcId: number): Promise<any> => ipcRenderer.invoke('debugger:clear-action-steps', wcId),

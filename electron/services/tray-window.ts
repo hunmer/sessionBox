@@ -10,7 +10,7 @@ import {
   updateTrayWindowSize
 } from './store'
 import type { Page, TrayWindowSizes } from './store'
-import { getUserAgent, getMobileUserAgent, installClientHintsRewrite } from '../utils/user-agent'
+import { applyUserAgent, getUserAgent, getMobileUserAgent, installClientHintsRewrite } from '../utils/user-agent'
 import { fetchAndCacheFavicon, getCachedIconPath } from './favicon-cache'
 
 type TrayWindowType = keyof TrayWindowSizes
@@ -132,7 +132,7 @@ class TrayWindowManager {
     })
 
     // 始终设置 Chrome UA，避免暴露 Electron 标识
-    win.webContents.setUserAgent(getUserAgent(page.userAgent))
+    applyUserAgent(win.webContents, getUserAgent(page.userAgent))
     installClientHintsRewrite(win.webContents.session)
     win.loadURL(page.url || 'about:blank')
     if (showWindow) win.once('ready-to-show', () => win.show())
@@ -170,11 +170,7 @@ class TrayWindowManager {
     this.positionNearTray(win, tray, saved.width, saved.height)
 
     // 手机版使用移动端 User-Agent，桌面版使用 Chrome UA
-    if (mode === 'mobile') {
-      win.webContents.setUserAgent(getMobileUserAgent())
-    } else {
-      win.webContents.setUserAgent(getUserAgent(page.userAgent))
-    }
+    applyUserAgent(win.webContents, mode === 'mobile' ? getMobileUserAgent() : getUserAgent(page.userAgent))
     installClientHintsRewrite(win.webContents.session)
 
     win.loadURL(page.url || 'about:blank')

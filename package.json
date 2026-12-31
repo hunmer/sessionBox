@@ -16,6 +16,7 @@
     "test": "pnpm test:node && pnpm test:menu",
     "test:node": "tsc -p scripts/contracts && node --test \"scripts/contracts/*.test.mjs\" \"{electron,src}/**/!(application-menu).test.{ts,mjs}\" server/sync-server.test.mjs \"resources/plugins/*/service/tests/server.test.mjs\"",
     "test:menu": "electron electron/services/application-menu.test.ts",
+    "test:ua": "pnpm run build && electron scripts/user-agent-electron.ts",
     "test:plugins": "node --test \"resources/plugins/*/service/tests/server.test.mjs\"",
     "test:mutations": "node scripts/mutations.mjs",
     "audit:context": "node scripts/context-audit.mjs",

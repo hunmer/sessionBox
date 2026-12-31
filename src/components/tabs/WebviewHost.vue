@@ -153,6 +153,7 @@ onUnmounted(() => {
         :ref="(element: unknown) => bindElement(view.tabId, element)"
         src="about:blank"
         allowpopups
+        disableblinkfeatures="DocumentPictureInPictureAPI"
         :partition="view.partition || undefined"
         :useragent="view.userAgent"
         class="fixed bg-background"

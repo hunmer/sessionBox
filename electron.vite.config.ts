@@ -69,6 +69,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'preload/index.ts'),
+          'user-agent': resolve(__dirname, 'preload/user-agent.ts'),
           'floating-ball-preload': resolve(__dirname, 'electron/floating-ball-preload.ts')
         }
       }

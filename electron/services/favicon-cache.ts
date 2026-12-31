@@ -62,9 +62,7 @@ function extFromContentType(contentType: string): string {
 /** 从远程 URL 下载图标并保存到本地缓存 */
 async function downloadAndSave(iconUrl: string, domain: string): Promise<string | null> {
   try {
-    const response = await net.fetch(iconUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0.0.0' }
-    })
+    const response = await net.fetch(iconUrl)
     if (!response.ok) return null
 
     const contentType = response.headers.get('content-type') || ''

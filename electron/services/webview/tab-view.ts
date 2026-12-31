@@ -1,5 +1,7 @@
 import type { BrowserWindow, NativeImage, WebContents, WebContentsView } from 'electron'
+import type { CursorOptions } from '../../../shared/mcp'
 import { setAgentGlow } from './agent-glow'
+import { setAgentPointer } from './agent-cursor'
 
 export interface TabViewBounds {
   x: number
@@ -12,6 +14,7 @@ export interface TabViewBounds {
 export abstract class BaseTabView {
   private visible?: boolean
   private agentControlled = false
+  private cursor?: CursorOptions
   private bounds?: TabViewBounds
   private endPreview?: () => void
   private preview?: Promise<NativeImage | null>
@@ -25,22 +28,32 @@ export abstract class BaseTabView {
     return this.visible === true
   }
 
+  get visibleBounds(): TabViewBounds | undefined {
+    return this.visible ? this.bounds : undefined
+  }
+
   setVisible(visible: boolean): void {
     if (this.visible === visible) return
     this.restoreLayout()
     this.applyVisible(visible)
     this.visible = visible
-    if (this.agentControlled) void setAgentGlow(this.webContents, visible)
+    if (this.agentControlled) this.setAgentIndicators(visible)
   }
 
-  setAgentControlled(active: boolean): void {
+  setAgentControlled(active: boolean, cursor?: CursorOptions): void {
     if (active === this.agentControlled) return
     this.agentControlled = active
-    if (this.visible) void setAgentGlow(this.webContents, active)
+    this.cursor = cursor
+    if (this.visible) this.setAgentIndicators(active)
   }
 
   restoreAgentGlow(): void {
-    if (this.visible && this.agentControlled) void setAgentGlow(this.webContents, true)
+    if (this.visible && this.agentControlled) this.setAgentIndicators(true)
+  }
+
+  private setAgentIndicators(active: boolean): void {
+    void setAgentGlow(this.webContents, active)
+    void setAgentPointer(this.webContents, active, this.cursor)
   }
 
   setBounds(bounds: TabViewBounds): void {

@@ -30,6 +30,7 @@ export interface ViewEntry {
   pageId: string
   containerId: string
   lastActiveAt: number
+  hasPlayedMedia?: boolean
   agentPopup?: (url: string) => void
   initialNavigation?: Promise<void>
   googleLoginWindow?: BrowserWindow

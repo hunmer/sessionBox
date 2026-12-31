@@ -1,6 +1,8 @@
 import { isGoogleAuthUrl } from '../../shared/google-login'
+import type { PageShareAction, ScreenshotPreviewAction } from '../../shared/models'
 import { chooseGoogleLogin } from '../services/webview/events'
-import { app, ipcMain, BrowserWindow, shell } from 'electron'
+import { app, ipcMain, BrowserWindow, clipboard, ClipboardItem, dialog, shell } from 'electron'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'path'
 import {
   listTabs,
@@ -14,6 +16,7 @@ import {
   getTabRestoreState
 } from '../services/store'
 import { webviewManager } from '../services/webview-manager'
+import { cancelElementPicker, pickElement } from '../services/webview/element-picker'
 import { trayWindowManager } from '../services/tray-window'
 import type { Tab } from '../services/store'
 import {
@@ -354,6 +357,64 @@ export function registerTabIpcHandlers(): void {
     const page = info.pageId ? getPageById(info.pageId) : undefined
     if (!page) throw new Error(`Tab ${tabId} 未关联页面`)
     trayWindowManager.openTabAtTaskbar(page, info.url)
+  })
+
+  ipcMain.handle('tab:cancel-element-picker', async (_event, tabId: string) => {
+    const wc = webviewManager.getWebContents(tabId)
+    if (wc) await cancelElementPicker(wc)
+  })
+
+  // 每个窗口只保留当前预览的原图，复制与另存为无需重新截图。
+  const previews = new WeakMap<Electron.WebContents, { png: Buffer; title: string }>()
+  ipcMain.handle('tab:share', async (event, tabId: string, action: PageShareAction) => {
+    const wc = webviewManager.getWebContents(tabId)
+    if (!wc || !BrowserWindow.fromWebContents(event.sender)) throw new Error('页面不可用')
+
+    if (action === 'print') {
+      return new Promise<void>((resolve, reject) => {
+        wc.print({ silent: false }, (success, reason) => {
+          if (success || reason === 'Print job canceled') resolve()
+          else reject(new Error(reason))
+        })
+      })
+    }
+    if (action !== 'screenshot' && action !== 'element' && action !== 'select') throw new Error('未知分享操作')
+    const png = action === 'screenshot'
+      ? (await wc.capturePage()).toPNG()
+      : await pickElement(wc, action === 'element')
+    if (!png) return
+    if (!Buffer.isBuffer(png)) {
+      await clipboard.writeText(png.text)
+      return { copied: png.copy }
+    }
+    if (!png.length) throw new Error('截图为空')
+
+    const title = action === 'screenshot' ? '页面截图' : '元素截图'
+    previews.set(event.sender, { png, title })
+    return 'data:image/png;base64,' + png.toString('base64')
+  })
+
+  ipcMain.handle('tab:screenshot-preview', async (event, action: ScreenshotPreviewAction) => {
+    if (action === 'discard') return previews.delete(event.sender)
+    const preview = previews.get(event.sender)
+    if (!preview) throw new Error('截图已失效')
+    const { png, title } = preview
+    if (action === 'copy') {
+      const image = new Blob([png], { type: 'image/png' })
+      await clipboard.write([new ClipboardItem({ 'image/png': image })])
+      return true
+    }
+    if (action !== 'save') throw new Error('未知截图操作')
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) throw new Error('窗口不可用')
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title,
+      defaultPath: `${title}-${Date.now()}.png`,
+      filters: [{ name: 'PNG', extensions: ['png'] }]
+    })
+    if (canceled || !filePath) return false
+    await writeFile(filePath, png)
+    return true
   })
 
   // 批量截取标签页缩略图

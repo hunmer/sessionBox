@@ -1,4 +1,10 @@
-import { app, ipcMain, dialog, webContents } from 'electron'
+import { app, ipcMain, dialog, screen, webContents } from 'electron'
+import { createHash, randomUUID } from 'node:crypto'
+import type { WorkflowCheckpoint } from '../services/workflow'
+import type { WorkflowPreset, WorkflowResume } from '../../shared/workflow'
+import * as store from '../services/store'
+import * as bookmarkStore from '../services/bookmark-store'
+import { agentSpaces } from '../services/mcp/spaces'
 import { join } from 'path'
 import { mkdir, readdir, readFile, writeFile, unlink } from 'fs/promises'
 import {
@@ -242,10 +248,74 @@ export function registerDebuggerIpcHandlers(): void {
     return { success: true, path: result.filePath }
   })
 
+  // 每个标签仅保留一个一次性断点。原始表单和文件路径不进入断点或日志。
+  const paused = new WeakMap<Electron.WebContents, {
+    token: string; fingerprint: string; point: WorkflowCheckpoint; expires: number
+  }>()
+  ipcMain.handle('debugger:run-workflow', async (event, wcId: number, presetId: string,
+    values: Record<string, string | boolean>, preview: boolean, files: string[], token?: string) => {
+    const win = webviewManager.getMainWindow()
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
+      return { success: false, message: '只能从 SessionBox 流程表单启动' }
+    }
+    const sessionId = randomUUID()
+    let resume: WorkflowResume | undefined
+    try {
+      if (!isValidPresetId(presetId)) throw new Error('预设 ID 无效')
+      const preset: WorkflowPreset = JSON.parse(await readFile(join(getActionPresetDir(), presetId + '.json'), 'utf8'))
+      if (preset.id !== presetId || preset.kind !== 'web-workflow' || !Array.isArray(preset.fields)) throw new Error('预设无效')
+      for (const field of preset.fields) {
+        if (field.type === 'file' && values[field.key] && !files.includes(field.key)) throw new Error('请从表单选择文件')
+      }
+      const [{ runWorkflow }, { clearPointer }] = await Promise.all([
+        import('../services/workflow'), import('../services/mcp/page-actions')
+      ])
+      const wc = webContents.fromId(wcId)
+      const tab = wc && store.listTabs().find(item => webviewManager.getWebContents(item.id) === wc)
+      if (!tab || !wc || wc.isDestroyed()) throw Error('目标页面已关闭')
+      const fingerprint = (phase: WorkflowResume['phase']) => createHash('sha256')
+        .update(JSON.stringify([tab.id, preset, values, preview, phase === 'step' ? wc.getURL() : null])).digest('hex')
+      const saved = token === undefined ? undefined : paused.get(wc)
+      if (token !== undefined && (!saved || saved.token !== token || saved.fingerprint !== fingerprint(saved.point.phase) ||
+          saved.expires <= Date.now())) {
+        throw Error('断点已失效或流程参数已改变，请核对页面，勿重复提交')
+      }
+      const expected = saved ? preset.steps[saved.point.index].url : preset.initialUrl
+      if (URL.parse(wc.getURL())?.origin !== new URL(expected).origin) {
+        throw new Error('请选择与流程起始页面同源的标签页')
+      }
+      const task = agentSpaces.attach({ sessionId, store, bookmarkStore, webviewManager, mainWindow: win },
+        tab.id, true, () => clearPointer(wc))
+      paused.delete(wc)
+      const message = await agentSpaces.run(task, check => runWorkflow(wc, preset, values, preview !== false, {
+        check,
+        resume: saved?.point,
+        checkpoint: point => {
+          check()
+          resume = { token: randomUUID(), step: point.index + 1, phase: point.phase }
+          paused.set(wc, { token: resume.token, point, fingerprint: fingerprint(point.phase), expires: Date.now() + 30 * 60_000 })
+        },
+        scale: screen.getDisplayMatching(win.getBounds()).scaleFactor,
+        progress: msg => sendDebuggerEvent('debugger:workflow-progress', wcId, msg)
+      // 留出上传前和提交后各最多 10 分钟的等待时间。
+      }), undefined, 35 * 60_000)
+      return { success: true, message }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '流程中断'
+      return { success: false, ...(resume ? { resume } : {}), message: /User took control|timed out/.test(message)
+        ? '已停止自动操作，请核对网页结果，勿重复提交' : message }
+    } finally {
+      agentSpaces.disconnect(sessionId)
+    }
+  })
+
   ipcMain.handle('debugger:play-action-run', async (_e, targetWcId: number, run: ActionRun, options?: { pauseOnError?: boolean; retryCount?: number; retryDelayMs?: number }) => {
     const targetWc = webContents.fromId(targetWcId)
     if (!targetWc || targetWc.isDestroyed()) return { success: false, error: '目标 WebContents 不存在或已销毁' }
     if (!run || !Array.isArray(run.steps)) return { success: false, error: 'ActionRun 无效' }
+    if ('kind' in run && run.kind === 'web-workflow') {
+      return { success: false, error: '请从流程表单填写参数后执行' }
+    }
 
     playActionRun(targetWc, run, {
       pauseOnError: options?.pauseOnError !== false,
@@ -316,6 +386,7 @@ export function registerDebuggerIpcHandlers(): void {
         if (!Array.isArray(parsed.steps)) continue
         items.push({
           id: parsed.id || entry.name.replace(/\.json$/i, ''),
+          kind: parsed.kind,
           name: parsed.name || entry.name.replace(/\.json$/i, ''),
           createdAt: Number(parsed.createdAt || 0),
           updatedAt: Number(parsed.updatedAt || parsed.createdAt || 0),
@@ -376,7 +447,8 @@ export function registerDebuggerIpcHandlers(): void {
         startedAt: Number(parsed.createdAt || Date.now()),
         endedAt: Number(parsed.updatedAt || parsed.createdAt || Date.now()),
         initialUrl: parsed.initialUrl || parsed.steps[0]?.url || '',
-        steps: parsed.steps
+        steps: parsed.steps,
+        ...(parsed.kind === 'web-workflow' ? { kind: parsed.kind, fields: parsed.fields } : {})
       }
       return {
         success: true,

@@ -87,7 +87,7 @@ async function copyConfig(config: string) {
 
     <div class="space-y-4">
       <p class="text-sm text-muted-foreground">
-        Agent 可以并行打开工作区、读取可见内容并操作网页。在窗口底部切换任务、接管或交还控制权。停止任务会保留页面。
+        Agent 可以并行打开工作区、读取可见内容并操作网页。在任务页面底部可接管浏览器、交还 Agent 或取消控制。取消后保留页面。
       </p>
       <div
         v-for="item in connections"

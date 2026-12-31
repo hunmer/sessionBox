@@ -1,3 +1,5 @@
+import { screen } from 'electron'
+import { runAction } from '../page-actions'
 import { agentSpaces } from '../spaces'
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -8,8 +10,9 @@ function ensureDebuggerAttached(ctx: ToolContext, tabId: string): any {
   const wc = ctx.webviewManager.getWebContents(tabId)
   if (!wc) throw new Error(`No WebContents for tab ${tabId}`)
 
-  if (!wc.debugger.isAttached()) {
-    wc.debugger.attach('1.3')
+  const attached = wc.debugger.isAttached()
+  if (!attached || ctx.webviewManager.claimUserAgentDebugger(wc)) {
+    if (!attached) wc.debugger.attach('1.3')
 
     // 启用常用域
     try { wc.debugger.sendCommand('Runtime.enable') } catch {}
@@ -38,24 +41,28 @@ export function registerCdpTools(server: McpServer, ctx: ToolContext): number {
   // 1. execute_js
   server.tool(
     'execute_js',
-    'Execute JavaScript code in a tab and return the result',
+    'Execute JavaScript in a tab under this connection’s control. Call browser_space attach(tabId) first.',
     {
       tabId: z.string().describe('Tab ID to execute JavaScript in'),
       code: z.string().describe('JavaScript code to execute')
     },
     async ({ tabId, code }) => {
       try {
-        agentSpaces.assertLegacyAllowed(tabId)
-        const wc = ctx.webviewManager.getWebContents(tabId)
-        if (!wc) return err(`No WebContents for tab ${tabId}`)
-
-        // 10 秒超时保护
-        const result = await Promise.race([
-          wc.executeJavaScript(code),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Execution timed out after 10s')), 10_000)
-          )
-        ])
+        const result = await agentSpaces.runControlled(ctx, tabId, async () => {
+          const wc = ctx.webviewManager.getWebContents(tabId)
+          if (!wc) throw new Error(`No WebContents for tab ${tabId}`)
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            return await Promise.race([
+              wc.executeJavaScript(code),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Execution timed out after 10s')), 10_000)
+              })
+            ])
+          } finally {
+            clearTimeout(timer)
+          }
+        })
 
         return ok({ tabId, result: result ?? null })
       } catch (error: any) {
@@ -67,7 +74,7 @@ export function registerCdpTools(server: McpServer, ctx: ToolContext): number {
   // 2. cdp_command
   server.tool(
     'cdp_command',
-    'Send a Chrome DevTools Protocol command to a tab',
+    'Send a tab-scoped CDP command after browser_space attach(tabId) on this connection.',
     {
       tabId: z.string().describe('Tab ID to send CDP command to'),
       method: z.string().describe('CDP method name (e.g. "Runtime.evaluate", "Page.captureScreenshot")'),
@@ -76,9 +83,19 @@ export function registerCdpTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId, method, params }) => {
       try {
-        agentSpaces.assertLegacyAllowed(tabId)
-        const wc = ensureDebuggerAttached(ctx, tabId)
-        const result = await wc.debugger.sendCommand(method, params ?? {})
+        const result = await agentSpaces.runControlled(ctx, tabId, async (check, cursor) => {
+          if (/^(Target\.|Browser\.|Page\.addScriptToEvaluateOn|Runtime\.addBinding|Page\.setBypassCSP)/.test(method)) {
+            throw new Error('Only current-tab, non-persistent CDP commands are allowed')
+          }
+          const wc = ensureDebuggerAttached(ctx, tabId)
+          if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed') {
+            // 复用点击前的轨迹和目标校验，按键、修饰键与释放时机仍由 CDP 调用方决定。
+            const scale = screen.getDisplayMatching(ctx.mainWindow!.getBounds()).scaleFactor
+            await runAction(wc, { op: 'click', x: params.x, y: params.y }, check, scale, cursor, 'prepare')
+            check()
+          }
+          return wc.debugger.sendCommand(method, params ?? {})
+        })
         return ok({ tabId, method, result })
       } catch (error: any) {
         return err(error?.message ?? String(error))

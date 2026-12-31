@@ -194,6 +194,8 @@ export interface SavedSplitSchemeData {
 }
 
 export type TabImplementation = 'browsercontent' | 'webview'
+export type PageShareAction = 'screenshot' | 'element' | 'select' | 'print'
+export type ScreenshotPreviewAction = 'copy' | 'save' | 'discard'
 
 // API 代理请求参数
 export interface ChatCompletionParams {

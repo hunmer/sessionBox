@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { PageShareAction, ScreenshotPreviewAction } from '../../shared/models'
 import type { ExternalAuthBrowser, ExternalAuthResult, Tab } from './types'
 
 export function createTabApi() {
@@ -48,6 +49,12 @@ export function createTabApi() {
       ipcRenderer.invoke('tab:list-requested-webviews'),
     capture: (tabIds: string[], workspacePreview = false): Promise<Record<string, string | null>> =>
       ipcRenderer.invoke('tab:capture', tabIds, workspacePreview),
+    share: (tabId: string, action: PageShareAction): Promise<string | { copied: 'selector' | 'html' } | undefined> =>
+      ipcRenderer.invoke('tab:share', tabId, action),
+    cancelElementPicker: (tabId: string): Promise<void> =>
+      ipcRenderer.invoke('tab:cancel-element-picker', tabId),
+    screenshotPreview: (action: ScreenshotPreviewAction): Promise<boolean> =>
+      ipcRenderer.invoke('tab:screenshot-preview', action),
     updateBounds: (rect: { x: number; y: number; width: number; height: number }): void =>
       ipcRenderer.send('tab:update-bounds', rect),
     setOverlayVisible: (visible: boolean): void =>

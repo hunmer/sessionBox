@@ -1,4 +1,4 @@
-import { agentSpaces } from '../spaces'
+import { agentSpaces, webUrl } from '../spaces'
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ToolContext } from '../types'
@@ -46,6 +46,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
           return err('Must provide either pageId or url')
         }
 
+        finalUrl = webUrl(finalUrl)
         // 计算 order
         const existingTabs = ctx.store.listTabs()
         const maxOrder = existingTabs.length > 0
@@ -84,7 +85,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     async ({ tabId, url }) => {
       try {
         agentSpaces.assertLegacyAllowed(tabId)
-        ctx.webviewManager.navigate(tabId, url)
+        ctx.webviewManager.navigate(tabId, webUrl(url))
         return ok({ tabId, url })
       } catch (error: any) {
         return err(error?.message ?? String(error))

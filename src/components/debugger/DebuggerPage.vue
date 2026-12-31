@@ -13,6 +13,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import BrowserViewPicker from '@/components/chat/BrowserViewPicker.vue'
+import WebWorkflowForm from './WebWorkflowForm.vue'
+import type { WorkflowPreset } from '../../../shared/workflow'
 import { useChatUIStore } from '@/stores/chat-ui'
 import { useTabStore } from '@/stores/tab'
 import { getDomain, getFaviconUrl } from '@/lib/utils'
@@ -21,7 +23,7 @@ interface DebugTab { tabId: string; title: string; url: string; webContentsId: n
 interface ActionLocator { css?: string; text?: string; [key: string]: unknown }
 interface ActionStep { id: string; type: string; url?: string; payload?: Record<string, unknown>; locator?: ActionLocator; [key: string]: unknown }
 interface ActionRun { id: string; initialUrl: string; partition: string; startedAt: number; endedAt: number | null; steps: ActionStep[] }
-interface PresetItem { id: string; name: string; stepCount?: number; updatedAt?: number; initialUrl?: string }
+interface PresetItem { id: string; name: string; stepCount?: number; updatedAt?: number; initialUrl?: string; kind?: string }
 
 const api = window.api.debugger
 const chatUIStore = useChatUIStore()
@@ -55,6 +57,7 @@ let highlightQueue = Promise.resolve()
 const targetTab = computed(() => tabs.value.find(tab => tab.tabId === targetTabId.value) || null)
 const targetWcId = computed(() => targetTab.value?.webContentsId || 0)
 const selectedPreset = computed(() => presets.value.find(item => item.id === selectedPresetId.value) || null)
+const workflow = ref<WorkflowPreset | null>(null)
 const recordedTypes = computed(() => [...new Set(recordedSteps.value.map(step => step.type))])
 const filteredRecordedSteps = computed(() => recordedTypeFilters.value.length === 0
   ? recordedSteps.value
@@ -97,17 +100,31 @@ async function refreshPresets() {
 
 async function switchPreset(value: unknown) {
   const id = typeof value === 'string' ? value : ''
-  selectedPresetId.value = id
   if (!id) return
   const loaded = await api.loadActionPreset(id)
   if (!loaded?.success) return toast.error(loaded?.error || '读取录制预设失败')
-  const run = loaded.run as ActionRun | undefined
+  const run = loaded.run as ActionRun | WorkflowPreset | undefined
   if (!run || !Array.isArray(run.steps)) return toast.error('录制预设内容无效')
+  selectedPresetId.value = id
+  if ('kind' in run) {
+    if (run.kind !== 'web-workflow' || !Array.isArray(run.fields)) return toast.error('流程表单无效')
+    workflow.value = run
+    return
+  }
+  workflow.value = null
   currentRun.value = run
   editorSteps.value = run.steps.map(cloneStep)
   presetName.value = loaded.item?.name || ''
   toast.success(`已切换到“${loaded.item?.name || id}”`)
 }
+
+// 快捷弹窗关闭时会卸载，表单仅在调试侧栏中展示。
+watch(() => chatUIStore.pendingDebuggerPresetId, id => {
+  if (!id) return
+  chatUIStore.pendingDebuggerPresetId = ''
+  activeMode.value = 'edit'
+  void switchPreset(id)
+}, { immediate: true })
 
 async function startRecording() {
   if (!targetWcId.value) return toast.error('请选择录制页面')
@@ -228,6 +245,10 @@ function addSelectedToEditor() {
     .filter(step => selected.has(step.id))
     .map(step => ({ ...cloneStep(step), id: newStepId(step.id) }))
   if (!additions.length) return toast.error('请先选择要添加的步骤')
+  if (workflow.value) {
+    selectedPresetId.value = ''
+    workflow.value = null
+  }
   editorSteps.value.push(...additions)
   selectedStepIds.value = []
   activeMode.value = 'edit'
@@ -358,7 +379,7 @@ onBeforeUnmount(() => {
     <Tabs v-model="activeMode" class="flex min-h-0 flex-1 flex-col">
       <TabsList class="mx-3 mt-3 grid h-8 shrink-0 grid-cols-2 p-0.5">
         <TabsTrigger value="record" class="text-xs">录制</TabsTrigger>
-        <TabsTrigger value="edit" class="gap-1 text-xs">编辑<Badge variant="secondary" class="h-4 px-1 text-[9px]">{{ editorSteps.length }}</Badge></TabsTrigger>
+        <TabsTrigger value="edit" class="gap-1 text-xs">编辑<Badge variant="secondary" class="h-4 px-1 text-[9px]">{{ workflow ? '表单' : editorSteps.length }}</Badge></TabsTrigger>
       </TabsList>
 
       <TabsContent value="record" class="mt-2 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
@@ -435,14 +456,15 @@ onBeforeUnmount(() => {
               <SelectItem v-for="item in presets" :key="item.id" :value="item.id" class="gap-2 text-xs">
                 <img v-if="presetFavicon(item)" :src="presetFavicon(item)" class="size-3.5 shrink-0 rounded-sm object-contain" @error="failedFaviconIds.add(item.id)">
                 <Globe v-else class="size-3.5 shrink-0 opacity-50" />
-                <span class="truncate">{{ item.name }}（{{ item.stepCount ?? 0 }} 步）</span>
+                <span class="truncate">{{ item.name }}（{{ item.kind === 'web-workflow' ? '填表' : (item.stepCount ?? 0) + ' 步' }}）</span>
               </SelectItem>
             </SelectContent>
           </Select>
           <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" title="刷新预设列表" @click="refreshPresets"><RefreshCw class="h-4 w-4" /></Button>
         </div>
 
-        <ScrollArea class="min-h-0 flex-1">
+        <WebWorkflowForm v-if="workflow" :key="selectedPresetId" :tabs="tabs" :workflow="workflow" />
+        <ScrollArea v-else class="min-h-0 flex-1">
           <div class="p-3">
             <div v-if="!editorSteps.length" class="flex h-40 items-center justify-center border border-dashed px-5 text-center text-xs text-muted-foreground">在“录制”中选择步骤并添加到这里</div>
             <draggable v-model="editorSteps" item-key="id" handle=".drag-handle" :animation="150" class="min-w-0">
@@ -464,7 +486,7 @@ onBeforeUnmount(() => {
           </div>
         </ScrollArea>
 
-        <footer class="shrink-0 space-y-2 border-t p-3">
+        <footer v-if="!workflow" class="shrink-0 space-y-2 border-t p-3">
           <div class="flex gap-2">
             <Button variant="outline" class="min-w-0 flex-1" :disabled="!editorSteps.length" @click="openSaveDialog"><Save class="h-4 w-4" />保存方案</Button>
             <Button class="min-w-0 flex-1" :disabled="!editorSteps.length || !targetWcId" @click="playRun"><Play class="h-4 w-4" />执行方案</Button>

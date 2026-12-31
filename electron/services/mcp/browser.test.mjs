@@ -2,6 +2,9 @@ import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -9,11 +12,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import * as zod from 'zod'
 import { load } from '../../../scripts/contracts/load.mjs'
 
-async function fixture(t, legacy = false) {
+async function fixture(t, legacy = false, userData) {
+  const { structuredClone } = globalThis
   const base = 'electron/services/mcp/'
   const bus = new EventEmitter()
   const spaces = load(base + 'spaces.ts', { '../plugin-event-bus': { pluginEventBus: bus } })
-  const actions = [], reads = [], events = []
+  const actions = [], reads = [], events = [], actionCursors = []
   const io = { reads: 0, writes: 0 }
   const ids = ['workspace', 't1']
   const store = load('electron/services/store.ts', {
@@ -26,14 +30,31 @@ async function fixture(t, legacy = false) {
       set(key, value) { io.writes++; Object.assign(this.data, structuredClone(typeof key === 'string' ? { [key]: value } : key)) }
     }
   })
-  const deps = { zod, '../spaces': spaces, electron: { screen: { getDisplayMatching: () => ({ scaleFactor: 1 }) } } }
+  const deps = {
+    zod, '../spaces': spaces, 'node:fs/promises': { mkdir, writeFile }, 'node:path': { join },
+    electron: {
+      app: { getPath: key => { assert.equal(key, 'userData'); return userData } },
+      screen: { getDisplayMatching: () => ({ scaleFactor: 1 }) }
+    }
+  }
+  deps['../workflow-draft'] = load(base + 'workflow-draft.ts', { ...deps, 'node:crypto': { randomUUID } })
   const page = load(base + 'page-actions.ts', { zod })
   const tools = load(base + 'tools/index.ts', {
     ...Object.fromEntries(['tab', 'query', 'window', 'cdp', 'browser'].map(name => [
       './' + name, load(base + 'tools/' + name + '.ts', {
         ...deps, '../page-actions': {
           actionSchema: page.actionSchema, clearPointer() {},
-          runAction: async (_, action, check) => { check(); actions.push(action) },
+          runAction: async (_, action, check, _scale, cursor, _mode, record) => {
+            check()
+            if (record && (action.ref || action.x != null)) {
+              const editable = action.op === 'fill'
+              record({ locator: { tag: editable ? 'input' : 'button', id: editable ? 'subject' : 'go' },
+                field: editable ? { label: '标题', type: 'text', required: false } : undefined })
+            }
+            if (action.text === 'reject') throw Error('failed input')
+            actions.push(action)
+            actionCursors.push(cursor)
+          },
           snapshot: async (_, limit) => { reads.push(limit); return '@1.0 button 查看' }
         }
       })
@@ -70,10 +91,69 @@ async function fixture(t, legacy = false) {
   const call = (name, args) => client.callTool({ name, arguments: args })
   const schema = (await client.listTools()).tools
   assert.equal(schema.length, count)
-  return { schema, call, reads, actions, wc, spaces: spaces.agentSpaces, store, events, ctx, io }
+  return { schema, call, reads, actions, actionCursors, wc, spaces: spaces.agentSpaces, store, events, ctx, io }
 }
 
 const create = { op: 'create', title: '测试', url: 'https://example.test' }
+
+test('保存当前任务的成功操作，自动取字段，不保存输入、令牌和临时引用，重复调用不覆盖', async t => {
+  const userData = await mkdtemp(join(tmpdir(), 'sessionbox-preset-'))
+  t.after(() => rm(userData, { recursive: true, force: true }))
+  const { call, spaces, actions, events, reads, ctx } = await fixture(t, false, userData)
+  const save = space => call('browser_space', { op: 'save_preset', space, title: '整理资料' })
+  for (const invalid of [undefined, '../other']) assert.equal((await save(invalid)).isError, true)
+  assert.deepEqual(await readdir(userData), [])
+  await call('browser_space', create)
+  assert.equal((await save('s1')).isError, true)
+  const exec = steps => call('browser_page', { space: 's1', actions: steps, view: 'none' })
+  await exec([{ op: 'fill', text: '输入原文', ref: '@1.a' }, { op: 'click', x: 130, y: 196 }])
+  assert.equal((await exec([{ op: 'fill', text: 'reject', ref: '@1.b' }])).isError, true)
+  ctx.sessionId = 'guest'
+  assert.equal((await save('s1')).isError, true)
+  ctx.sessionId = 'test'
+  actions.length = events.length = 0
+  const result = JSON.parse((await save('s1')).content[0].text)
+  assert.equal(result.created, true)
+  assert.deepEqual([...actions, ...events, ...reads], [])
+  const dir = join(userData, 'action-presets')
+  const path = join(dir, result.id + '.json')
+  const raw = await readFile(path, 'utf8')
+  const preset = JSON.parse(raw)
+  assert.equal(preset.id, result.id)
+  assert.equal(preset.type, 'sessionbox-action-preset')
+  assert.equal(preset.name, '整理资料')
+  assert.equal(preset.initialUrl, 'https://example.test/path')
+  assert.equal(preset.stepCount, 2)
+  assert.deepEqual(preset.steps.map(s => s.type), ['fill','click'])
+  assert.equal(preset.steps[0].field, preset.fields[0].key)
+  assert.equal(preset.fields[0].label, '标题')
+  assert.doesNotMatch(raw, /输入原文|hidden|reject|@1|"x":|"y":/)
+  const edited = JSON.stringify({ ...preset, name: '自定义名称' })
+  await writeFile(path, edited)
+  await call('browser_space', { op: 'finish', space: 's1' })
+  assert.equal(JSON.parse((await save('s1')).content[0].text).created, false)
+  assert.equal(await readFile(path, 'utf8'), edited)
+  assert.deepEqual(await readdir(dir), [result.id + '.json'])
+  spaces.disconnect('test')
+  assert.equal((await save('s1')).isError, true)
+})
+
+test('保存流程能指定同源结果页和成功失败提示，去掉查询参数，拒绝错误的确认条件', async t => {
+  const userData = await mkdtemp(join(tmpdir(), 'sessionbox-result-'))
+  t.after(() => rm(userData, { recursive: true, force: true }))
+  const { call } = await fixture(t, false, userData)
+  await call('browser_space', create)
+  await call('browser_page', { space: 's1', actions: [{ op: 'click', x: 30, y: 20 }], view: 'none' })
+  const save = completion => call('browser_space', { op: 'save_preset', space: 's1', title: '提交申请', completion })
+  for (const completion of [{ pending: ['处理中'] }, { successUrl: 'https://other.test/' }, { successUrl: 'https://example.test/path' }]) {
+    assert.equal((await save(completion)).isError, true)
+  }
+  const conditions = { success: ['申请成功'], failure: ['申请失败'], pending: ['处理中'] }
+  const saved = JSON.parse((await save({ ...conditions, successUrl: 'https://example.test/done?token=secret' })).content[0].text)
+  const raw = await readFile(join(userData, 'action-presets', saved.id + '.json'), 'utf8')
+  assert.deepEqual(JSON.parse(raw).completion, { ...conditions, successUrl: 'https://example.test/done' })
+  assert.doesNotMatch(raw, /secret/)
+})
 
 function menu({ ctx, spaces }, sender = ctx.mainWindow.webContents, frame = {}) {
   const handlers = new Map()
@@ -302,6 +382,41 @@ test('后台页可通过工作区预览截图，无画面时提示先显示，�
   assert.equal(image.content.at(-1).type, 'image')
 })
 
+test('鼠标选项按任务隔离，默认拟人，接管、交还与点击使用相同配置', async t => {
+  const { call, ctx, store, spaces, actionCursors } = await fixture(t)
+  const controls = new Map()
+  ctx.webviewManager.setAgentActive = (tabId, active, _onControl, cursor) => {
+    if (active) controls.set(tabId, cursor)
+    else controls.delete(tabId)
+  }
+  const click = space => call('browser_page', { space, actions: [{ op: 'click', x: 80, y: 60 }], view: 'none' })
+  const defaults = { humanize: true, cursorSpeed: 1, idleMotion: true }
+  const disabled = { humanize: false, cursorSpeed: 0.5, idleMotion: false }
+  const fast = { humanize: true, cursorSpeed: 2, idleMotion: false }
+  await call('browser_space', create)
+  assert.deepEqual(controls.get('t1'), defaults)
+  const tabId = store.createTab({ pageId: '', workspaceId: '__default__' }).id
+  await call('browser_space', { op: 'attach', tabId, humanize: false, cursorSpeed: 0.5, idleMotion: true })
+  assert.deepEqual(controls.get(tabId), disabled)
+  await call('browser_space', { ...create, cursorSpeed: 2, idleMotion: false })
+  await call('browser_space', { op: 'handoff', space: 's2' })
+  assert.equal(controls.has(tabId), false)
+  spaces.control('__default__', 'resume')
+  assert.deepEqual(controls.get(tabId), disabled)
+  for (const id of ['s1', 's2', 's3']) assert.equal((await click(id)).content[0].text, 'ok')
+  assert.deepEqual(actionCursors, [defaults, disabled, fast])
+  assert.doesNotMatch((await call('browser_space', { op: 'list' })).content[0].text, /cursorSpeed|humanize|idleMotion/)
+})
+
+test('鼠标选项校验失败不创建任务或工作区', async t => {
+  const { call, store, spaces } = await fixture(t)
+  for (const options of [{ cursorSpeed: 0.49 }, { cursorSpeed: 2.01 }, { humanize: 1 }, { idleMotion: 'false' }]) {
+    assert.equal((await call('browser_space', { ...create, ...options })).isError, true)
+  }
+  assert.deepEqual(spaces.list(), [])
+  assert.equal(store.listWorkspaces().length, 1)
+})
+
 test('精简入口只传两个工具定义，动作批量执行且只读一次，图片按需走 MCP image', async t => {
   const { schema, call, reads, actions, spaces } = await fixture(t)
   const legacy = await fixture(t, true)
@@ -331,6 +446,106 @@ test('精简入口只传两个工具定义，动作批量执行且只读一次�
   assert.match((await call('browser_page', { space: 's1' })).content[0].text, /查看/)
   await call('browser_space', { op: 'finish', space: 's1' })
   assert.equal((await call('browser_page', { space: 's1' })).isError, true)
+})
+
+test('兼容 CDP 按下前沿用任务的移动配置，只发一次原始按下与释放', async t => {
+  const { call, ctx, wc, store, actions, actionCursors } = await fixture(t, true)
+  const tabId = store.createTab({ title: '已有页面', pageId: '', workspaceId: '__default__' }).id
+  const sent = []
+  ctx.webviewManager.claimUserAgentDebugger = () => false
+  wc.debugger = { isAttached: () => true, sendCommand: async (_, params) => { sent.push(params); return {} } }
+  await call('browser_space', { op: 'attach', tabId, cursorSpeed: 1.7 })
+  const events = ['mousePressed', 'mouseReleased'].map(type => ({ type, x: 23, y: 37, button: 'right' }))
+  for (const params of events) {
+    const result = await call('cdp_command', { tabId, method: 'Input.dispatchMouseEvent', params })
+    assert.equal(JSON.parse(result.content[0].text).success, true)
+  }
+  assert.deepEqual(actions, [{ op: 'click', x: 23, y: 37 }])
+  assert.deepEqual(actionCursors, [{ humanize: true, cursorSpeed: 1.7, idleMotion: true }])
+  assert.deepEqual(sent, events)
+})
+
+test('已有标签须显式接管才允许同连接执行 JS 和 CDP，接手、结束或断连均撤销权限', async t => {
+  const { call, ctx, wc, spaces, store } = await fixture(t, true)
+  const tabId = store.createTab({ title: '已有页面', pageId: '', workspaceId: '__default__' }).id
+  const changes = []
+  const scripts = []
+  ctx.webviewManager.getActiveTabId = () => tabId
+  ctx.webviewManager.setAgentActive = (id, active, onControl) => changes.push([id, active, !!onControl])
+  ctx.webviewManager.claimUserAgentDebugger = () => false
+  wc.executeJavaScript = async code => { scripts.push(code); return '作品数据' }
+  wc.debugger = { isAttached: () => true, sendCommand: async method => { scripts.push(method); return {} } }
+  const js = () => call('execute_js', { tabId, code: 'document.title' })
+  const cdp = () => call('cdp_command', { tabId, method: 'Page.getLayoutMetrics' })
+  const denied = async () => {
+    const previous = scripts.length
+    for (const op of [js, cdp]) assert.equal(JSON.parse((await op()).content[0].text).success, false)
+    assert.equal(scripts.length, previous)
+  }
+  const attach = () => call('browser_space', { op: 'attach', tabId })
+  await denied()
+  const tabs = (await call('browser_space', { op: 'tabs' })).content[0].text
+  assert.match(tabs, new RegExp(tabId))
+  assert.doesNotMatch(tabs, /token=hidden/)
+  assert.deepEqual(changes, [])
+  const { space } = JSON.parse((await attach()).content[0].text)
+  assert.ok(space)
+  assert.deepEqual(changes, [[tabId, true, true]])
+  assert.match((await js()).content[0].text, /作品数据/)
+  await cdp()
+  for (const method of ['Target.attachToTarget', 'Page.addScriptToEvaluateOnNewDocument']) {
+    const response = await call('cdp_command', { tabId, method })
+    assert.equal(JSON.parse(response.content[0].text).success, false)
+  }
+  assert.deepEqual(scripts, ['document.title', 'Page.getLayoutMetrics'])
+  ctx.sessionId = 'other'
+  await denied()
+  assert.equal((await attach()).isError, true)
+  ctx.sessionId = 'test'
+  await call('browser_space', { op: 'handoff', space })
+  await denied()
+  assert.equal((await attach()).isError, true)
+  spaces.control('__default__', 'resume')
+  assert.match((await js()).content[0].text, /作品数据/)
+  const remove = () => call('browser_space', { op: 'delete', space })
+  assert.equal((await remove()).isError, true)
+  await call('browser_space', { op: 'finish', space })
+  await denied()
+  assert.equal((await remove()).isError, true)
+  assert.deepEqual(changes.at(-1), [tabId, false, false])
+  await attach()
+  spaces.control('__default__', 'stop')
+  await denied()
+  await attach()
+  spaces.disconnect('test')
+  await denied()
+  assert.deepEqual(spaces.list(), [])
+  assert.equal(store.listTabs().length, 1)
+  assert.equal(store.listWorkspaces().length, 1)
+})
+
+test('截图等待期间用户接手，不再向页面注入视口查询', async t => {
+  const { call, ctx, wc, spaces, store } = await fixture(t)
+  const tabId = store.createTab({ pageId: '', workspaceId: '__default__' }).id
+  const { space } = JSON.parse((await call('browser_space', { op: 'attach', tabId })).content[0].text)
+  let injections = 0
+  wc.executeJavaScriptInIsolatedWorld = async () => { injections++ }
+  ctx.webviewManager.capturePreview = () => {
+    spaces.control('__default__', 'takeover')
+    return wc.capturePage()
+  }
+  assert.equal((await call('browser_page', { space, view: 'image' })).isError, true)
+  assert.equal(injections, 0)
+})
+
+test('未接管时旧工具不能用脚本 URL 注入', async t => {
+  const { call, actions, store } = await fixture(t, true)
+  for (const name of ['navigate_tab', 'create_tab']) {
+    const result = await call(name, { tabId: 'existing', url: 'javascript:void(0)' })
+    assert.equal(JSON.parse(result.content[0].text).success, false)
+  }
+  assert.deepEqual(actions, [])
+  assert.equal(store.listTabs().length, 0)
 })
 
 test('旧 SSE 工具也遵守任务控制权', async t => {

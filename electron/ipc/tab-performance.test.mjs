@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
@@ -8,6 +9,7 @@ import * as path from 'node:path'
 // 保留实际的 IPC、配置查询与视图逻辑，在 Electron 边界统计读盘和消息次数。
 function createHarness({
   removeTab = () => {}, chooseLogin = () => 1,
+  showSaveDialog, writeFile, writeClipboard, writeText,
   completeExternalBrowserAuth = async () => ({ ok: true, cookieCount: 1 }),
 } = {}) {
   const data = {
@@ -23,6 +25,7 @@ function createHarness({
   }
   const handlers = {}
   const messages = []
+  const menus = []
   const launches = []
   const win = {
     isDestroyed: () => false,
@@ -37,7 +40,25 @@ function createHarness({
       completeExternalBrowserAuth,
     },
     'electron-store': Store,
-    electron: { dialog: { showMessageBoxSync: chooseLogin }, ipcMain: { on() {}, handle: (name, fn) => { handlers[name] = fn } } },
+    'node:fs/promises': { writeFile },
+    electron: {
+      nativeImage: {
+        createFromBitmap: (bytes, size) => {
+          assert.deepEqual(size, { width: 1, height: 5 })
+          assert.deepEqual([...bytes.filter((_, i) => i % 4 === 0)], [1, 2, 3, 4, 5])
+          return { toPNG: () => Buffer.from('full') }
+        },
+      },
+      BrowserWindow: { fromWebContents: () => win },
+      Menu: { buildFromTemplate: items => ({ popup: () => menus.push(items) }) },
+      clipboard: { write: writeClipboard, writeText },
+      ClipboardItem: class {
+        constructor(items) { this.items = items }
+        getType(type) { return this.items[type] }
+      },
+      dialog: { showMessageBoxSync: chooseLogin, showSaveDialog },
+      ipcMain: { on() {}, handle: (name, fn) => { handlers[name] = fn } },
+    },
     './extensions': { getExtensionsForContainer: () => ({ selectTab() {}, removeTab }) },
     './plugin-event-bus': { broadcastToRenderer() {}, pluginEventBus: { emit() {} } },
   }
@@ -53,17 +74,27 @@ function createHarness({
   mocks['../../shared/google-login'] = mocks['../../../shared/google-login'] = load('../../shared/google-login.ts')
   const store = load('../services/store.ts')
   Object.assign(mocks, { '../services/store': store, './store': store, '../store': store })
+  mocks['../utils/user-agent'] = load('../utils/user-agent.ts')
   mocks['./webview/proxy'] = load('../services/webview/proxy.ts')
   mocks['../extensions'] = mocks['./extensions']
   mocks['../plugin-event-bus'] = mocks['./plugin-event-bus']
   mocks['./webview/freeze'] = load('../services/webview/freeze.ts')
   mocks['./webview/sniffer'] = load('../services/webview/sniffer.ts')
-  const glow = []
+  const glow = [], controls = new Map()
+  mocks['./webview/agent-controls'] = { AgentControls: class {
+    constructor(_win, onControl) { this.onControl = onControl }
+    update(rect, control) { controls.set(this.onControl, { rect, control }) }
+    hide() { controls.delete(this.onControl) }
+    destroy() { controls.delete(this.onControl) }
+  } }
   mocks['./agent-glow'] = { setAgentGlow: async (wc, active) => glow.push([wc, active]) }
+  const pointer = []
+  mocks['./agent-cursor'] = { setAgentPointer: async (wc, active, options) => pointer.push([wc, active, options]) }
   const views = load('../services/webview/tab-view.ts')
   mocks['./webview/tab-view'] = views
   mocks['../services/webview/events'] = mocks['./webview/events'] = load('../services/webview/events.ts')
   mocks['../services/webview-manager'] = load('../services/webview-manager.ts')
+  mocks['../services/webview/element-picker'] = load('../services/webview/element-picker.ts')
   const { webviewManager: manager } = mocks['../services/webview-manager']
   load('./tab.ts').registerTabIpcHandlers()
   manager.setMainWindow(win)
@@ -93,8 +124,156 @@ function createHarness({
     )
     return url => handler({ url, disposition: 'new-window', frameName: '123' })
   }
-  return { manager, data, messages, addView, views, glow, attachWindowHandler, launches, handlers, store, reads: () => reads, restore: handlers['tab:restore-all'] }
+  return { userAgent: mocks['../utils/user-agent'], manager, data, messages, menus, addView, views, glow, pointer, controls, attachWindowHandler, launches, handlers, store, reads: () => reads, restore: handlers['tab:restore-all'] }
 }
+
+test('元素菜单复制 CSS 选择器或 HTML 文本，不创建截图预览', async () => {
+  const copied = []
+  const { addView, handlers } = createHarness({ writeText: text => copied.push(text) })
+  const event = { sender: {} }
+  for (const [copy, text] of [['selector', '#list'], ['html', '<div id="list"></div>']]) {
+    addView(copy, {
+      focus() {},
+      executeJavaScriptInIsolatedWorld: async () => ({ copy, text }),
+    })
+    assert.deepEqual(await handlers['tab:share'](event, copy, 'select'), { copied: copy })
+    await assert.rejects(handlers['tab:screenshot-preview'](event, 'save'), /截图已失效/)
+  }
+  assert.deepEqual(copied, ['#list', '<div id="list"></div>'])
+})
+
+test('页面分享分别预览可见区域和滚动容器，复制和另存为使用预览原图，取消不写入，打印使用系统对话框', async () => {
+  const saved = []
+  const copied = []
+  let dialogs = 0
+  let canceled = false
+  const { addView, handlers } = createHarness({
+    showSaveDialog: async () => { dialogs++; return { canceled, filePath: 'page.png' } },
+    writeFile: async (path, bytes) => saved.push([path, bytes.toString()]),
+    writeClipboard: async ([item]) => {
+      const image = await item.getType('image/png')
+      assert.equal(image.type, 'image/png')
+      copied.push(await image.text())
+    },
+  })
+  let printed = false
+  const rect = { x: 20, y: 10, width: 1, height: 3 }
+  let offset = 0
+  let restored = false
+  addView('page', {
+    focus() {},
+    getZoomFactor: () => 1,
+    async executeJavaScriptInIsolatedWorld(id, [{ code }]) {
+      assert.ok(id > 0)
+      if (code.includes('new Promise')) return { ...rect, scrollWidth: 1, scrollHeight: 4 }
+      if (code.includes('.waitForHeight(')) return 5
+      if (code.includes('.stop()')) { restored = true; return }
+      const [, x, y] = code.match(/\.move\((\d+),\s*(\d+)\)/)
+      offset = Math.min(2, Number(y))
+      return { x: Number(x), y: offset }
+    },
+    async capturePage(clip) {
+      if (!clip) return { toPNG: () => Buffer.from('visible') }
+      assert.deepEqual(clip, rect)
+      return {
+        getSize: () => rect,
+        toBitmap: () => Buffer.from([1, 2, 3].flatMap(i => [i + offset, 0, 0, 255])),
+      }
+    },
+    print(options, done) { printed = !options.silent; done(false, 'Print job canceled') },
+  })
+  const event = { sender: {} }
+  const share = action => handlers['tab:share'](event, 'page', action)
+  const preview = action => handlers['tab:screenshot-preview'](event, action)
+  for (const [action, expected] of [['screenshot', 'visible'], ['element', 'full']]) {
+    const before = dialogs
+    assert.equal(await share(action), 'data:image/png;base64,' + Buffer.from(expected).toString('base64'))
+    assert.equal(dialogs, before)
+    canceled = true
+    await preview('save')
+    await preview('copy')
+    canceled = false
+    await preview('save')
+    await preview('discard')
+    await assert.rejects(preview('copy'), /截图已失效/)
+  }
+  assert.equal(await share('print'), undefined)
+  assert.equal(printed, true)
+  assert.equal(restored, true)
+  assert.deepEqual(copied, ['visible', 'full'])
+  assert.deepEqual(saved, [['page.png', 'visible'], ['page.png', 'full']])
+})
+
+test('接管时直接挂载常驻指针，导航和切回时带回参数，接手后移除', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { manager, attachWindowHandler, pointer } = createHarness()
+  const listeners = {}
+  attachWindowHandler('a', 'https://example.test/', listeners)
+  const options = { humanize: true, cursorSpeed: 1.5, idleMotion: false }
+  manager.updateMultiBounds([{ tabId: 'a', rect: { x: 0, y: 0, width: 640, height: 480 } }])
+  manager.setAgentActive('a', true, () => {}, options)
+  t.mock.timers.tick(60000)
+  assert.deepEqual(pointer, [[manager.getWebContents('a'), true, options]])
+  listeners['dom-ready']()
+  manager.setViewVisible('a', false)
+  manager.setViewVisible('a', true)
+  manager.setAgentActive('a', false, () => {}, options)
+  listeners['dom-ready']()
+  assert.deepEqual(pointer.map(([, on]) => on), [true, true, false, true, false])
+  assert.ok(pointer.filter(([, on]) => on).every(([, , value]) => value === options))
+})
+
+test('页内控制条按标签布局定位，接管时保留，切走、弹窗遮挡或取消时收起', () => {
+  for (const mode of ['webview', 'browsercontent']) {
+    const { manager, addView, controls } = createHarness()
+    manager.tabImplementation = mode
+    const onControl = () => {}
+    const rect = { x: 60, y: 50, width: 660, height: 480 }
+    manager.setAgentActive('a', true, onControl)
+    addView('a')
+    addView('b')
+    assert.equal(controls.size, 0)
+    const show = tabId => manager.updateMultiBounds([{ tabId, rect }])
+    show('a')
+    assert.deepEqual(controls.get(onControl), { rect, control: 'agent' })
+    manager.setAgentActive('a', false, onControl)
+    assert.equal(controls.get(onControl).control, 'user')
+    manager.setOverlayVisible(false)
+    assert.equal(controls.size, 0)
+    manager.setOverlayVisible(true)
+    assert.equal(controls.get(onControl).control, 'user')
+    show('b')
+    assert.equal(controls.size, 0)
+    rect.x += 80
+    show('a')
+    assert.deepEqual(controls.get(onControl), { rect, control: 'user' })
+    manager.setAgentActive('a', false)
+    assert.equal(controls.size, 0)
+  }
+})
+
+test('已打开页面显式接管后持续显示流光和控制条，用户接手、交还与停止立即同步', t => {
+  const { manager, attachWindowHandler, glow, controls } = createHarness()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const listeners = {}
+  attachWindowHandler('existing', 'https://example.test/', listeners)
+  const rect = { x: 0, y: 0, width: 640, height: 480 }
+  manager.updateMultiBounds([{ tabId: 'existing', rect }])
+  assert.deepEqual(glow, [])
+  const control = () => {}
+  manager.setAgentActive('existing', true, control)
+  t.mock.timers.tick(60000)
+  assert.deepEqual(glow.map(([, active]) => active), [true])
+  assert.equal(controls.get(control).control, 'agent')
+  listeners['dom-ready']()
+  manager.setAgentActive('existing', false, control)
+  assert.equal(controls.get(control).control, 'user')
+  manager.setAgentActive('existing', true, control)
+  manager.setAgentActive('existing', false)
+  assert.equal(controls.size, 0)
+  assert.deepEqual(glow.map(([, active]) => active), [true, true, false, true, false])
+  assert.ok(glow.every(([target]) => target === manager.getWebContents('existing')))
+})
 
 test('流光只跟随可见的 Agent 页面，导航后恢复，接管、隐藏与停止时移除', () => {
   const { manager, attachWindowHandler, glow } = createHarness()
@@ -620,6 +799,88 @@ test('后台原生预览结束或失败后还原布局，期间切换标签不�
   await pending
   assert.deepEqual(calls.slice(-2), [rect, true])
   assert.ok(view.isVisible())
+})
+
+test('仅用于桌面 UA 的调试连接不阻止后台页休眠，接管调试后保持唤醒', () => {
+  const { manager, addView, userAgent } = createHarness()
+  for (const id of ['ua', 'cdp']) {
+    addView(id, { debugger: { isAttached: () => true } })
+    userAgent.uaDebuggers.add(manager.getWebContents(id).debugger)
+  }
+  assert.equal(manager.claimUserAgentDebugger(manager.getWebContents('cdp')), true)
+  manager.setFreezeMinutes(1)
+  try {
+    manager.checkFreeze()
+    assert.deepEqual([...manager.frozenTabUrls.keys()], ['ua'])
+  } finally { manager.setFreezeMinutes(0) }
+})
+
+test('视频右键在所属框架打开和退出画中画，尊重站点限制', async () => {
+  const { attachWindowHandler, menus, manager } = createHarness()
+  const listeners = {}
+  attachWindowHandler('video', 'https://example.test/', listeners)
+  const calls = []
+  const video = { requestPictureInPicture: async () => { calls.push('enter') } }
+  const document = {
+    querySelector: () => null, // 系统菜单打开时可能丢失 :hover
+    querySelectorAll: () => [video],
+    pictureInPictureElement: null,
+    exitPictureInPicture: async () => { calls.push('exit') }
+  }
+  const top = {}
+  manager.getWebContents('video').mainFrame = top
+  const frame = {
+    isDestroyed: () => false,
+    top,
+    executeJavaScript: async (script, gesture) => {
+      assert.equal(gesture, true)
+      return new Function('document', 'return ' + script)(document)
+    }
+  }
+  const show = (mediaFlags) => listeners['context-menu']({}, { mediaType: 'video', mediaFlags, frame })
+  show({ canShowPictureInPicture: false })
+  assert.equal(menus.length, 0)
+  show({ canShowPictureInPicture: true })
+  assert.equal(menus[0]?.[0].label, '画中画播放')
+  await menus[0][0].click()
+  document.querySelectorAll = () => [video, {}]
+  await menus[0][0].click()
+  document.querySelector = selector => selector === 'video:hover' ? video : null
+  await menus[0][0].click()
+  document.pictureInPictureElement = video
+  show({ isShowingPictureInPicture: true })
+  assert.equal(menus[1][0].label, '退出画中画')
+  await menus[1][0].click()
+  assert.deepEqual(calls, ['enter', 'enter', 'exit'])
+})
+
+test('静音画中画保护嵌入视频，退出后恢复冻结，检查期间切回的标签保留', async () => {
+  const { manager, attachWindowHandler } = createHarness()
+  const listeners = {}
+  attachWindowHandler('video', 'https://example.test/', listeners)
+  let active = true
+  const wc = manager.getWebContents('video')
+  wc.mainFrame = { framesInSubtree: [
+    { executeJavaScript: async () => false },
+    { executeJavaScript: async script => new Function('document', 'return ' + script)({
+      pictureInPictureElement: active ? {} : null
+    }) }
+  ] }
+  listeners['media-started-playing']?.()
+  manager.setFreezeMinutes(1)
+  try {
+    await manager.checkFreeze()
+    assert.equal(manager.isFrozen('video'), false)
+    active = false
+    const pending = manager.checkFreeze()
+    manager.switchView('video')
+    await pending
+    assert.equal(manager.isFrozen('video'), false)
+    manager.switchView('')
+    manager.views.get('video').lastActiveAt = 0
+    await manager.checkFreeze()
+    assert.equal(manager.isFrozen('video'), true)
+  } finally { manager.setFreezeMinutes(0) }
 })
 
 test('分屏、音频、捕获、加载与调试中的网页不冻结，离开分屏后重新计时', () => {

@@ -8,7 +8,7 @@ function fixture() {
   const { agentSpaces: spaces } = load('electron/services/mcp/spaces.ts', {
     '../plugin-event-bus': { pluginEventBus: bus }
   })
-  const tabs = [], workspaces = [], events = [], active = new Set()
+  const tabs = [], workspaces = [], events = [], active = new Set(), controls = new Map()
   const ctx = {
     sessionId: 'one',
     store: {
@@ -29,13 +29,35 @@ function fixture() {
     webviewManager: {
       registerPendingView() {},
       ensureWebContentsForTab() {},
-      setAgentActive: (id, value) => value ? active.add(id) : active.delete(id)
+      setAgentActive(id, value, onControl) {
+        if (value) active.add(id)
+        else active.delete(id)
+        if (onControl) controls.set(id, onControl)
+        else controls.delete(id)
+      }
     }
   }
   const create = (title = '工作区', sessionId = 'one', extra = {}) =>
     spaces.create({ ...ctx, sessionId }, { title, url: 'https://example.test', ...extra }, () => {})
-  return { spaces, tabs, workspaces, events, active, create, bus }
+  return { spaces, tabs, workspaces, events, active, create, bus, controls }
 }
+
+test('页内按钮只交接对应任务，取消后保留页面并卸载按钮', () => {
+  const { spaces, create, controls, active, tabs } = fixture()
+  const first = create()
+  create('另一个任务')
+  controls.get('t0')('takeover')
+  assert.deepEqual([...active], ['t1'])
+  assert.equal(first.state.control, 'user')
+  controls.get('t0')('resume')
+  assert.equal(first.state.control, 'agent')
+  controls.get('t0')('stop')
+  assert.equal(tabs.length, 2)
+  assert.deepEqual([...controls.keys()], ['t1'])
+  assert.deepEqual(spaces.list().map(s => s.tabId), ['t1'])
+  spaces.disconnect('one')
+  assert.equal(controls.size, 0)
+})
 
 test('后台工作区按会话和容器分离，简短引用不能跨连接使用', () => {
   const { spaces, create, tabs, events, active } = fixture()

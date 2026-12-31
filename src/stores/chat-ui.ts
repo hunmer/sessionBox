@@ -21,6 +21,7 @@ function loadEnabledTools(): Record<string, boolean> {
 export const useChatUIStore = defineStore('chat-ui', () => {
   const isPanelVisible = ref(localStorage.getItem(PANEL_VISIBLE_KEY) === '1')
   const isDebuggerPanelVisible = ref(false)
+  const pendingDebuggerPresetId = ref('')
   const targetTabId = ref<string | null>(localStorage.getItem(TARGET_TAB_KEY))
   const enabledTools = ref<Record<string, boolean>>(loadEnabledTools())
   const providerManagerOpen = ref(false)
@@ -74,6 +75,7 @@ export const useChatUIStore = defineStore('chat-ui', () => {
   return {
     isPanelVisible,
     isDebuggerPanelVisible,
+    pendingDebuggerPresetId,
     targetTabId,
     enabledTools,
     enabledToolNames,

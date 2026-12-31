@@ -1,5 +1,8 @@
 "use strict";
 
+// src/preload.ts
+var import_electron4 = require("electron");
+
 // src/renderer/index.ts
 var import_electron2 = require("electron");
 
@@ -1229,11 +1232,10 @@ function injectUserScriptsAtDocumentStart() {
 
 // src/preload.ts
 if (process.type === "service-worker") {
-  injectExtensionAPIs();
+  if (import_electron4.contextBridge.executeInMainWorld({ func: () => location.protocol === "chrome-extension:" })) {
+    injectExtensionAPIs();
+  }
 } else {
   injectUserScriptsAtDocumentStart();
-}
-var extensionUrl = typeof location === "undefined" ? void 0 : location.href;
-if (process.type === "service-worker" || extensionUrl?.startsWith("chrome-extension://")) {
-  if (process.type !== "service-worker") injectExtensionAPIs();
+  if (location.protocol === "chrome-extension:") injectExtensionAPIs();
 }

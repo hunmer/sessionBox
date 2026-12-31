@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, nextTick, ref, watch, computed, defineAsyncComponent } from 'vue'
-import { Info, Loader2, RotateCw } from 'lucide-vue-next'
+import { until, useEventListener } from '@vueuse/core'
+import { Camera, Copy, Info, Loader2, Printer, RotateCw, Save, Scan, Share2, SquareDashedMousePointer } from 'lucide-vue-next'
+import type { PageShareAction } from '../shared/models'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { toast } from 'vue-sonner'
@@ -8,6 +10,8 @@ import { Progress } from '@/components/ui/progress'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -87,7 +91,7 @@ const activeProxyBadgeText = computed(() => tabStore.activeProxyInfo?.text || ''
 const shouldShowWebContentsView = computed(() =>
   !!tabStore.activeTab
   && !tabStore.isInternalPage
-  && (tabImplementation.value === 'webview' || !isWebviewBlocked.value)
+  && !isWebviewBlocked.value
 )
 const shouldPauseWebContentsView = computed(() =>
   tabImplementation.value === 'browsercontent' && isOverlayActive.value
@@ -121,12 +125,86 @@ function syncWebContentsViewVisibility() {
 }
 
 function handleBeforeUnload() {
+  cancelPicker()
+  closeScreenshotPreview()
   void splitStore.persistState()
 }
 
 // 刷新当前激活标签页（状态栏左侧按钮）
 function reloadActiveTab() {
   if (tabStore.activeTabId) tabStore.reload(tabStore.activeTabId)
+}
+
+const sharingPage = ref(false)
+const pickingTabId = ref<string | null>(null)
+const screenshotPreview = ref('')
+const previewBusy = ref(false)
+
+function cancelPicker() {
+  if (!pickingTabId.value) return
+  void window.api.tab.cancelElementPicker(pickingTabId.value)
+  pickingTabId.value = null
+}
+
+watch(() => tabStore.activeTabId, cancelPicker)
+useEventListener(window, 'keydown', event => {
+  if (event.key === 'Escape') cancelPicker()
+})
+
+async function sharePage(action: PageShareAction) {
+  const tabId = tabStore.activeTabId
+  if (!tabId || tabStore.isInternalPage || sharingPage.value) return
+  sharingPage.value = true
+  const picking = action === 'select' || action === 'element'
+  try {
+    // 菜单关闭后先让 WebContentsView 恢复可见，再截取页面。
+    if (isOverlayActive.value) {
+      await until(isOverlayActive).toBe(false, { timeout: 1500, throwOnTimeout: true })
+      await nextTick()
+    }
+    if (tabStore.activeTabId !== tabId) return
+    if (picking) pickingTabId.value = tabId
+    const result = await window.api.tab.share(tabId, action)
+    if (!result) return
+    if (typeof result !== 'string') {
+      toast.success(result.copied === 'html' ? '已复制 HTML' : '已复制选择器')
+      return
+    }
+    if (tabStore.activeTabId !== tabId || (picking && !pickingTabId.value)) {
+      await window.api.tab.screenshotPreview('discard')
+      return
+    }
+    screenshotPreview.value = result
+  } catch (error) {
+    if (tabStore.activeTabId !== tabId || (picking && !pickingTabId.value)) return
+    if (picking) {
+      toast.error(String(error).includes('截图尺寸过大') ? '截图尺寸过大，请选择更小的容器' : '元素操作失败，请确认元素完整可见')
+    } else {
+      toast.error(action === 'print' ? '打印失败' : '页面截图失败')
+    }
+  } finally {
+    pickingTabId.value = null
+    sharingPage.value = false
+  }
+}
+
+function closeScreenshotPreview() {
+  if (!screenshotPreview.value) return
+  screenshotPreview.value = ''
+  void window.api.tab.screenshotPreview('discard')
+}
+
+async function exportScreenshot(action: 'copy' | 'save') {
+  if (previewBusy.value) return
+  previewBusy.value = true
+  try {
+    const done = await window.api.tab.screenshotPreview(action)
+    if (done) toast.success(action === 'copy' ? '截图已复制到剪贴板' : '截图已保存')
+  } catch {
+    toast.error(action === 'copy' ? '复制截图失败' : '保存截图失败')
+  } finally {
+    previewBusy.value = false
+  }
 }
 
 // 状态栏 URL 点击进入编辑
@@ -546,6 +624,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  cancelPicker()
   resizeObserver?.disconnect()
   if (progressTimer) { clearInterval(progressTimer); progressTimer = null }
   closeAllImmersivePanels()
@@ -977,6 +1056,46 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                           <SiteDataPopover @cleared="siteDataPopoverOpen = false" />
                         </PopoverContent>
                       </Popover>
+                      <Button
+                        :variant="pickingTabId ? 'secondary' : 'ghost'"
+                        size="icon"
+                        class="h-5 w-5 shrink-0 rounded-sm"
+                        :class="pickingTabId ? 'text-primary ring-1 ring-primary' : 'text-muted-foreground'"
+                        :title="pickingTabId ? '退出元素选择 (Esc)' : '选择页面元素'"
+                        aria-label="选择页面元素"
+                        :aria-pressed="!!pickingTabId"
+                        :disabled="!tabStore.activeTabId || tabStore.isInternalPage || (sharingPage && !pickingTabId)"
+                        @mousedown.prevent
+                        @click="pickingTabId ? cancelPicker() : sharePage('select')"
+                      >
+                        <SquareDashedMousePointer class="w-3 h-3" />
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger as-child>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            class="h-5 w-5 shrink-0 rounded-sm text-muted-foreground"
+                            title="分享"
+                            aria-label="分享"
+                            :disabled="!tabStore.activeTabId || tabStore.isInternalPage || sharingPage"
+                          >
+                            <Loader2 v-if="sharingPage && !pickingTabId" class="w-3 h-3 animate-spin" />
+                            <Share2 v-else class="w-3 h-3" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent side="top" align="end">
+                          <DropdownMenuItem @select="sharePage('screenshot')">
+                            <Camera /> 页面截图
+                          </DropdownMenuItem>
+                          <DropdownMenuItem @select="sharePage('element')">
+                            <Scan /> 元素截图
+                          </DropdownMenuItem>
+                          <DropdownMenuItem @select="sharePage('print')">
+                            <Printer /> 打印
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </div>
                 </div>
@@ -1258,6 +1377,43 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
         </div>
       </template>
     </div>
+
+    <Dialog
+      :open="!!screenshotPreview"
+      @update:open="!$event && closeScreenshotPreview()"
+    >
+      <DialogContent class="max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>截图预览</DialogTitle>
+          <DialogDescription class="sr-only">
+            可滚动查看截图，复制或另存为原图。
+          </DialogDescription>
+        </DialogHeader>
+        <div class="min-w-0 overflow-auto rounded-md border bg-muted">
+          <img
+            v-if="screenshotPreview"
+            :src="screenshotPreview"
+            alt="页面截图"
+            class="mx-auto block h-auto max-w-full"
+          >
+        </div>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            :disabled="previewBusy"
+            @click="exportScreenshot('save')"
+          >
+            <Save /> 另存为
+          </Button>
+          <Button
+            :disabled="previewBusy"
+            @click="exportScreenshot('copy')"
+          >
+            <Copy /> 复制到剪贴板
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <!-- 代理管理弹窗 -->
     <ProxyDialog

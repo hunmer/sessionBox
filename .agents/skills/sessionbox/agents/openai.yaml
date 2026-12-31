@@ -1,0 +1,4 @@
+interface:
+  display_name: "SessionBox"
+  short_description: "通过 MCP 或本机 HTTP 接管 SessionBox 标签、操作网页、保存可复用的表单流程"
+  default_prompt: "使用 $sessionbox 在已打开的页面完成操作，保存为可填表复用的流程，然后释放控制权。"

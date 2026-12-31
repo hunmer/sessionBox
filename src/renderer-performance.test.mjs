@@ -131,6 +131,38 @@ test('虚拟拖拽按完整顺序移动，保留视口外与折叠的标签，�
   assert.deepEqual(tabs.map(t => t.id), ids)
 })
 
+test('从网页打开下载或历史记录时激活独立标签，保留原网页', async () => {
+  const calls = []
+  const tab = {
+    create(pageId, url) {
+      calls.push(['create', pageId, url])
+      return { id: url, url, pageId: '' }
+    },
+    update: (id, data) => calls.push(['update', id, data]),
+    switch: id => calls.push(['switch', id]),
+    getZoomLevel: () => 0,
+  }
+  const { useTabStore } = run(read('./stores/tab.ts'), {
+    window: { api: { tab } },
+    localStorage: { getItem: () => null, setItem() {} },
+    require: id => id === 'vue' ? vue : {
+      defineStore: (_, setup) => setup,
+      useWorkspaceStore: () => ({ lastTabIds: new Map() }),
+      useSplitStore: () => ({ isSplitActive: false }),
+    },
+  })
+  const store = useTabStore()
+  store.tabs.value = [{ id: 'web', pageId: 'account', url: 'https://example.test/' }]
+  for (const path of ['downloads', 'history']) {
+    store.activeTabId.value = 'web'
+    await store.openInternalPage(path)
+    const url = `sessionbox://${path}`
+    assert.deepEqual(calls.splice(0), [['create', null, url], ['switch', url]])
+    assert.equal(store.activeTabId.value, url)
+    assert.equal(store.tabs.value[0].url, 'https://example.test/')
+  }
+})
+
 test('Chrome 标签绑定原容器，切换不抢占内置视图或激活分屏', async () => {
   const calls = []
   const { switchTab, activateCreatedTab } = run(

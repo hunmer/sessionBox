@@ -1,10 +1,11 @@
 import { isGoogleAuthUrl } from '../../shared/google-login'
+import type { CursorOptions, SpaceControl } from '../../shared/mcp'
 import { BrowserWindow, WebContentsView, webContents } from 'electron'
 import { openChromeContainer } from './chrome-container'
 import { ensureExtensionsLoadedForContainer, getExtensionsForContainer } from './extensions'
 import { getPageById, getContainerById, getGroupById, getProxyById, getZoomPreference, getTabImplementation, type Proxy, type TabImplementation } from './store'
 import { applyProxyToSession } from './proxy'
-import { getUserAgent, installClientHintsRewrite } from '../utils/user-agent'
+import { applyUserAgent, getUserAgent, installClientHintsRewrite, uaDebuggers } from '../utils/user-agent'
 import { broadcastToRenderer, pluginEventBus } from './plugin-event-bus'
 import { handleBeforeInputEvent } from './shortcut-manager'
 
@@ -20,7 +21,7 @@ import {
   detectProxyInfo as doDetectProxyInfo
 } from './webview/proxy'
 import { allowGoogleLogin, setupEventForwarding } from './webview/events'
-import { disposeView, freezeView } from './webview/freeze'
+import { disposeView, freezeView, hasPictureInPicture } from './webview/freeze'
 import { startSniffing, cleanupSessionSniffer } from './webview/sniffer'
 import {
   getZoomLevel as doGetZoomLevel,
@@ -31,6 +32,7 @@ import {
   restoreZoomLevel as doRestoreZoomLevel
 } from './webview/zoom'
 import { BrowserContentTabView, WebviewTabView, type BaseTabView } from './webview/tab-view'
+import { AgentControls } from './webview/agent-controls'
 
 export { BLOCKED_SCHEMES }
 
@@ -49,7 +51,9 @@ class WebviewManager {
   private mainWindow: BrowserWindow | null = null
   private activeTabId: string | null = null
   private visibleTabIds = new Set<string>()
-  private agentTabs = new Set<string>()
+  private agentTabs = new Map<string, CursorOptions | undefined>()
+  private agentControls = new Map<string, AgentControls>()
+  private controlsVisible = true
   private overlayVisible = true
   private multiBoundsActive = false
   private freezeTimer: ReturnType<typeof setTimeout> | null = null
@@ -232,6 +236,8 @@ class WebviewManager {
 
     const nativeView = new WebContentsView({
       webPreferences: {
+        // Electron 44 不显示文档画中画窗口，让网站选用原生视频画中画。
+        disableBlinkFeatures: 'DocumentPictureInPictureAPI',
         partition: containerId ? partition : undefined
       }
     })
@@ -314,7 +320,7 @@ class WebviewManager {
     const proxy = proxyId ? getProxyById(proxyId) : undefined
     const partition = containerId ? `persist:container-${containerId}` : ''
 
-    view.webContents.setUserAgent(getUserAgent(page?.userAgent))
+    applyUserAgent(view.webContents, getUserAgent(page?.userAgent))
     installClientHintsRewrite(view.webContents.session)
     registerBlockedProtocolHandlers(view.webContents.session)
 
@@ -365,7 +371,7 @@ class WebviewManager {
       lastNonAuthUrl: lastNonAuthUrl || (isGoogleAuthUrl(url) ? undefined : url)
     }
     this.views.set(tabId, entry)
-    if (this.agentTabs.has(tabId)) this.setAgentActive(tabId, true)
+    if (this.agentTabs.has(tabId)) this.applyAgentState(tabId)
     this.startFreezeTimer()
     pluginEventBus.emit('tab:created', { tabId, pageId, url })
 
@@ -428,12 +434,34 @@ class WebviewManager {
     this.pendingViews.set(tabId, { url, pageId, containerId, lastNonAuthUrl, chrome: external })
   }
 
-  setAgentActive(tabId: string, active: boolean): void {
-    if (active) this.agentTabs.add(tabId)
+  setAgentActive(tabId: string, active: boolean, onControl?: (action: SpaceControl) => void, cursor?: CursorOptions): void {
+    if (active) this.agentTabs.set(tabId, cursor)
     else this.agentTabs.delete(tabId)
+    // 用户接管时暂停 Agent 输入，但仍需要保留交还与取消入口。
+    if (!onControl) {
+      this.agentControls.get(tabId)?.destroy()
+      this.agentControls.delete(tabId)
+    } else if (this.mainWindow && !this.agentControls.has(tabId)) {
+      this.agentControls.set(tabId, new AgentControls(this.mainWindow, onControl))
+    }
+    this.applyAgentState(tabId)
+    this.syncAgentControls(tabId)
+  }
+
+  private syncAgentControls(tabId: string): void {
+    const controls = this.agentControls.get(tabId)
+    if (!controls) return
+    const bounds = this.views.get(tabId)?.view.visibleBounds
+    if (!this.controlsVisible) controls.hide()
+    else if (!bounds || bounds.width <= 0 || bounds.height <= 0) controls.destroy()
+    else controls.update(bounds, this.agentTabs.has(tabId) ? 'agent' : 'user')
+  }
+
+  private applyAgentState(tabId: string): void {
     const entry = this.views.get(tabId)
     if (!entry) return
-    entry.view.setAgentControlled(active)
+    const active = this.agentTabs.has(tabId)
+    entry.view.setAgentControlled(active, this.agentTabs.get(tabId))
     entry.agentPopup = active ? url => this.navigate(tabId, url) : undefined
     if (!this.visibleTabIds.has(tabId)) entry.view.setBounds(active ? AGENT_VIEWPORT : EMPTY_VIEWPORT)
     if (!active) this.startFreezeTimer()
@@ -529,6 +557,7 @@ class WebviewManager {
   }
 
   private detachView(entry: ViewEntry): void {
+    this.agentControls.get(entry.tabId)?.destroy()
     this.views.delete(entry.tabId)
     this.navigationRequests.delete(entry.tabId)
     cleanupSessionSniffer(entry.containerId, this.snifferEnabled, this.views, this.sessionSnifferInstalled)
@@ -538,6 +567,8 @@ class WebviewManager {
   destroyView(tabId: string): void {
     pluginEventBus.emit('tab:closed', { tabId })
     this.agentTabs.delete(tabId)
+    this.agentControls.get(tabId)?.destroy()
+    this.agentControls.delete(tabId)
     this.pendingViews.delete(tabId)
     const requestedWebview = this.requestedWebviews.delete(tabId)
     if (requestedWebview && this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -571,9 +602,11 @@ class WebviewManager {
       this.startFreezeTimer()
       if (this.agentTabs.has(id)) entry.view.setBounds(AGENT_VIEWPORT)
       entry.view.setVisible(false)
+      this.agentControls.get(id)?.destroy()
       if (!this.agentTabs.has(id)) entry.view.setBounds(EMPTY_VIEWPORT)
     }
     this.visibleTabIds = next
+    for (const id of next) this.syncAgentControls(id)
   }
 
   private hideAllViews(): void {
@@ -657,9 +690,11 @@ class WebviewManager {
     if (!entry) return
     if (visible) this.visibleTabIds.add(tabId)
     entry.view.setVisible(visible)
+    this.syncAgentControls(tabId)
   }
 
   setOverlayVisible(visible: boolean): void {
+    this.controlsVisible = visible
     const effectiveVisible = this.tabImplementation === 'webview' ? true : visible
     this.overlayVisible = effectiveVisible
     const targetTabIds = this.multiBoundsActive
@@ -878,7 +913,7 @@ class WebviewManager {
     }
   }
 
-  private checkFreeze(): void {
+  private async checkFreeze(): Promise<void> {
     this.stopFreezeTimer()
     if (!this._freezeMinutes || !this.mainWindow || this.mainWindow.isDestroyed()) return
 
@@ -886,9 +921,10 @@ class WebviewManager {
     const now = Date.now()
     let delay = Infinity
     let released = 0
+    const inUse = (id: string) => id === this.activeTabId || this.visibleTabIds.has(id) || this.agentTabs.has(id)
 
     for (const [tabId, entry] of this.views) {
-      if (tabId === this.activeTabId || this.visibleTabIds.has(tabId) || this.agentTabs.has(tabId)) continue
+      if (inUse(tabId)) continue
       const remaining = entry.lastActiveAt + threshold - now
       if (remaining > 0) {
         delay = Math.min(delay, remaining)
@@ -896,9 +932,19 @@ class WebviewManager {
       }
       const wc = entry.view.webContents
       if (wc.isDestroyed()) continue
+      if (entry.hasPlayedMedia && !wc.isCurrentlyAudible()) {
+        const pipActive = await hasPictureInPicture(wc)
+        // 等待渲染进程时用户可能切回、关闭标签或更改冻结设置。
+        if (this._freezeMinutes * 60_000 !== threshold || !this.mainWindow || this.mainWindow.isDestroyed()) return
+        if (this.views.get(tabId) !== entry || wc.isDestroyed()) continue
+        if (pipActive || entry.lastActiveAt + threshold > now || inUse(tabId)) {
+          delay = Math.min(delay, BUSY_RECHECK_MS)
+          continue
+        }
+      }
       const url = wc.getURL()
       if (!url || wc.isCurrentlyAudible() || wc.isBeingCaptured() || wc.isLoading() ||
-          wc.isDevToolsOpened() || wc.debugger.isAttached()) {
+          wc.isDevToolsOpened() || (wc.debugger.isAttached() && !uaDebuggers.has(wc.debugger))) {
         delay = Math.min(delay, BUSY_RECHECK_MS)
         continue
       }
@@ -991,6 +1037,11 @@ class WebviewManager {
   getGoogleLoginWindow(tabId: string): BrowserWindow | undefined {
     const child = this.views.get(tabId)?.googleLoginWindow
     return child && !child.isDestroyed() ? child : undefined
+  }
+
+  // MCP 接管后按主动调试处理，避免在调试中冻结标签。
+  claimUserAgentDebugger(wc: Electron.WebContents): boolean {
+    return uaDebuggers.delete(wc.debugger)
   }
 
   getWebContents(tabId: string) {
