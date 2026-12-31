@@ -56,6 +56,7 @@ interface TabStoreContext {
   activeTabId: Ref<string | null>
   tabGroupFilterId: Ref<string | null>
   navStates: Ref<Map<string, NavState>>
+  chromeLoginTabs: Ref<Set<string>>
   favicons: Ref<Map<string, string>>
   faviconVersions: Ref<Map<string, number>>
   frozenTabIds: Ref<Set<string>>
@@ -113,6 +114,7 @@ function cleanupTabState(
 ) {
   ctx.tabs.value = ctx.tabs.value.filter((t) => t.id !== tabId)
   ctx.navStates.value.delete(tabId)
+  ctx.chromeLoginTabs.value.delete(tabId)
   ctx.favicons.value.delete(tabId)
   ctx.proxyInfos.value.delete(tabId)
   ctx.zoomLevels.value.delete(tabId)
@@ -616,6 +618,7 @@ function registerMetadataListeners(ctx: TabStoreContext) {
   api.on('tab:url-updated', (tabId: unknown, url: unknown) => {
     const t = ctx.tabsById.value.get(tabId as string)
     if (t) {
+      if (!String(url).startsWith('https://www.midjourney.com/')) ctx.chromeLoginTabs.value.delete(t.id)
       t.url = url as string
       api.tab.update(tabId as string, { url: url as string })
       useHistoryStore().addHistory(url as string, t.title)
@@ -754,6 +757,7 @@ export const useTabStore = defineStore('tab', () => {
   const activeTabId = ref<string | null>(null)
   const tabGroupFilterId = ref<string | null>(null)
   const navStates = ref<Map<string, NavState>>(new Map())
+  const chromeLoginTabs = ref(new Set<string>())
   const favicons = ref<Map<string, string>>(new Map())
   const faviconVersions = ref<Map<string, number>>(new Map())
   const frozenTabIds = ref<Set<string>>(new Set())
@@ -868,7 +872,7 @@ export const useTabStore = defineStore('tab', () => {
 
   // -- Context（传给提取出的外部函数）--
   const ctx: TabStoreContext = {
-    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions,
+    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, chromeLoginTabs, favicons, faviconVersions,
     frozenTabIds, closingTabIds, proxyInfos, mutedSites, zoomLevels, pendingExternalUrl,
     recentlyClosedTabs, sortedTabs, workspaceTabs, listenersReady, restoreReady
   }
@@ -969,7 +973,7 @@ export const useTabStore = defineStore('tab', () => {
   })
 
   return {
-    tabs, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions, frozenTabIds, closingTabIds,
+    tabs, activeTabId, tabGroupFilterId, navStates, chromeLoginTabs, favicons, faviconVersions, frozenTabIds, closingTabIds,
     sortedTabs, workspaceTabs, groupedWorkspaceTabs, activeTab, activeNavState, activeProxyInfo,
     isInternalPage, internalPagePath, tabLayout, toggleLayout, setTabLayout, bookmarkBarVisible, toggleBookmarkBar,
     tabPageLabelVisible, toggleTabPageLabel,

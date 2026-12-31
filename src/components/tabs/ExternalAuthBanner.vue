@@ -3,13 +3,14 @@ import { ref } from 'vue'
 import { ExternalLink, Loader2, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { useNotification } from '@/composables/useNotification'
+import { useTabStore } from '@/stores/tab'
 import type { ExternalAuthBrowser } from '../../../preload'
 
 const props = defineProps<{ tabId: string }>()
 const emit = defineEmits<{ dismiss: [] }>()
 const notify = useNotification()
 const syncing = ref<ExternalAuthBrowser | null>(null)
-const pendingBrowser = ref<ExternalAuthBrowser | null>(null)
+const pendingBrowser = ref<ExternalAuthBrowser | null>(useTabStore().chromeLoginTabs.has(props.tabId) ? 'chrome' : null)
 
 async function start(browser: ExternalAuthBrowser) {
   if (syncing.value) return

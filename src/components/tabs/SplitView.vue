@@ -5,6 +5,7 @@ import { isWebviewBlocked, setForcedWebviewBlocked } from '@/lib/webview-overlay
 import { useSplitStore } from '@/stores/split'
 import { useTabStore } from '@/stores/tab'
 import { useIpcEvent } from '@/composables/useIpc'
+import { useNotification } from '@/composables/useNotification'
 import type { Page } from '@/types'
 import NewTabDialog from './NewTabDialog.vue'
 import SplitLayoutTree from './SplitLayoutTree.vue'
@@ -13,6 +14,7 @@ import ChromeExtensionInstallBanner from './ChromeExtensionInstallBanner.vue'
 
 const splitStore = useSplitStore()
 const tabStore = useTabStore()
+const notify = useNotification()
 
 const draggingPaneId = ref<string | null>(null)
 const preview = ref<{ targetPaneId: string; position: SplitDropPosition } | null>(null)
@@ -67,6 +69,7 @@ function isChromeExtensionUrl(url?: string): boolean {
 
 function shouldShowAuthBanner(tabId?: string | null): boolean {
   if (!tabId) return false
+  if (tabStore.chromeLoginTabs.has(tabId)) return true
   const url = tabStore.tabs.find((tab) => tab.id === tabId)?.url
   return isGoogleAuthUrl(url) && dismissedAuthUrls.value[tabId] !== url
 }
@@ -78,6 +81,7 @@ function shouldShowChromeExtensionBanner(tabId?: string | null): boolean {
 }
 
 function dismissAuthBanner(tabId: string) {
+  tabStore.chromeLoginTabs.delete(tabId)
   const url = tabStore.tabs.find((tab) => tab.id === tabId)?.url
   if (!url) return
   dismissedAuthUrls.value = { ...dismissedAuthUrls.value, [tabId]: url }
@@ -154,6 +158,29 @@ function sendPaneBounds() {
 
 useIpcEvent('tab:request-bounds', () => {
   nextTick(() => sendPaneBounds())
+})
+
+const openingChrome = new Set<string>()
+useIpcEvent('tab:chrome-login', async (id) => {
+  if (typeof id !== 'string' || openingChrome.has(id) || tabStore.chromeLoginTabs.has(id)) return
+  const onMidjourney = () => tabStore.tabs.some(tab => tab.id === id && tab.url.startsWith('https://www.midjourney.com/'))
+  if (!onMidjourney()) return
+  openingChrome.add(id)
+  const loading = notify.loading('正在启动 Chrome...')
+  try {
+    const result = await window.api.tab.syncExternalAuth(id, 'chrome', 'start', crypto.randomUUID())
+    if (!result.ok || !result.pending) {
+      notify.error({ title: '无法启动 Chrome 登录', description: result.error })
+    } else if (onMidjourney()) {
+      tabStore.chromeLoginTabs.add(id)
+      notify.info('请在 Chrome 完成登录并关闭窗口，然后回到此标签同步')
+    }
+  } catch {
+    notify.error('无法启动 Chrome 登录，请重试')
+  } finally {
+    notify.dismiss(loading)
+    openingChrome.delete(id)
+  }
 })
 
 // 侧边栏折叠/展开、窗口缩放等外部布局变化不会改变 pane 结构，
@@ -325,6 +352,7 @@ function handleDropPane(event: DragEvent, targetPaneId: string) {
 
 watch(
   () => [
+    googleAuthTabIds.value.join(','),
     splitStore.activePanes.map((pane) => `${pane.id}:${pane.activeTabId}`).join(','),
     splitStore.manualAdjustEnabled,
     splitStore.activePanes.map((pane) => {

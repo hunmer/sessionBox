@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 
 // 保留实际的 IPC、配置查询与视图逻辑，在 Electron 边界统计读盘和消息次数。
-function createHarness({ removeTab = () => {} } = {}) {
+function createHarness({ removeTab = () => {}, chooseLogin = () => 2 } = {}) {
   const data = {
     tabs: [], pages: [{ id: 'page', containerId: 'c', groupId: 'g', url: 'https://home.test' }],
     containers: [{ id: 'c' }], groups: [{ id: 'g', proxyId: 'group' }],
@@ -24,7 +24,7 @@ function createHarness({ removeTab = () => {} } = {}) {
   }
   const mocks = {
     'electron-store': Store,
-    electron: { ipcMain: { on() {}, handle: (name, fn) => { handlers[name] = fn } } },
+    electron: { dialog: { showMessageBoxSync: chooseLogin }, ipcMain: { on() {}, handle: (name, fn) => { handlers[name] = fn } } },
     './extensions': { getExtensionsForContainer: () => ({ selectTab() {}, removeTab }) },
     './plugin-event-bus': { broadcastToRenderer() {}, pluginEventBus: { emit() {} } },
   }
@@ -60,12 +60,12 @@ function createHarness({ removeTab = () => {} } = {}) {
     view.setVisible(false)
     manager.views.set(id, { view, pageId: 'page', containerId: 'c', tabId: id, lastActiveAt: 0 })
   }
-  function attachWindowHandler(id, sourceUrl) {
+  function attachWindowHandler(id, sourceUrl, listeners = {}) {
     let handler
     addView(id, {
       getURL: () => sourceUrl,
       session: { on() {} },
-      on() {},
+      on(name, fn) { listeners[name] = fn },
       setWindowOpenHandler(fn) { handler = fn },
     })
     messages.length = 0 // 忽略 addView 初始化时的可见性通知
@@ -77,6 +77,50 @@ function createHarness({ removeTab = () => {} } = {}) {
   }
   return { manager, data, messages, addView, views, attachWindowHandler, reads: () => reads, restore: handlers['tab:restore-all'] }
 }
+
+test('MJ 登录前选 Chrome 或取消会阻止主框架导航，只有 Chrome 通知原标签', () => {
+  const handler = 'https://www.midjourney.com/__/auth/handler?authType=signInViaRedirect&providerId=google.com'
+  const google = 'https://accounts.google.com/o/oauth2/v2/auth?state=test'
+  for (const [source, target, event, choice] of [
+    ['https://www.midjourney.com/auth/signin', handler, 'will-navigate', 0],
+    [handler, google, 'will-redirect', 0],
+    [handler, google, 'will-navigate', 2],
+  ]) {
+    const { attachWindowHandler, messages } = createHarness({ chooseLogin: () => choice })
+    const listeners = {}
+    attachWindowHandler('mj', source, listeners)
+    let blocked = false
+    listeners[event]({ isMainFrame: true, preventDefault() { blocked = true } }, target)
+    assert.equal(blocked, true)
+    assert.deepEqual(messages, choice === 0 ? [['on:tab:chrome-login', 'mj']] : [])
+  }
+})
+
+test('MJ 选择原窗口时只询问一次，子框架和无关网站不受影响', () => {
+  let prompts = 0
+  const { attachWindowHandler, messages } = createHarness({ chooseLogin: () => { prompts++; return 1 } })
+  const listeners = {}
+  const target = 'https://accounts.google.com/o/oauth2/v2/auth'
+  const main = { isMainFrame: true, preventDefault: () => assert.fail('should continue') }
+  attachWindowHandler('other', 'https://example.test/', listeners)
+  listeners['will-navigate'](main, target)
+  attachWindowHandler('mj', 'https://www.midjourney.com/auth/signin', listeners)
+  listeners['will-redirect']({ ...main, isMainFrame: false }, target)
+  listeners['will-navigate'](main, 'https://accounts.google.com.example.test/')
+  assert.equal(prompts, 0)
+  listeners['will-navigate'](main, 'https://www.midjourney.com/__/auth/handler?authType=signInViaRedirect&providerId=google.com')
+  listeners['will-redirect'](main, target)
+  listeners['will-redirect'](main, 'https://accounts.google.com/v3/signin/identifier')
+  assert.equal(prompts, 1)
+  assert.deepEqual(messages, [])
+})
+
+test('MJ 直接弹出 Google 登录时先询问，Chrome 分支不创建内置新标签', () => {
+  const { attachWindowHandler, messages } = createHarness({ chooseLogin: () => 0 })
+  const open = attachWindowHandler('mj', 'https://www.midjourney.com/auth/signin')
+  assert.deepEqual(open('https://accounts.google.com/o/oauth2/v2/auth'), { action: 'deny' })
+  assert.deepEqual(messages, [['on:tab:chrome-login', 'mj']])
+})
 
 test('Midjourney 原页回退到 Google 登录时不额外创建弹窗标签', () => {
   const { attachWindowHandler, messages } = createHarness()

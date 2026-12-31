@@ -10,6 +10,8 @@ export function midjourneyLoginPage(authUrl: string, lastUrl?: string, pageUrl?:
   const origin = 'https://www.midjourney.com'
   try {
     const auth = new URL(authUrl)
+    // 在站内确认使用 Chrome 时，当前页可能是登录页或 Firebase 中转页。
+    if (auth.origin === origin) return origin + '/imagine'
     if (auth.protocol !== 'https:' || !isGoogleLoginHost(auth.hostname)) return
     if (auth.searchParams.get('redirect_uri')?.split('?')[0] !== origin + '/__/auth/handler') return
   } catch {

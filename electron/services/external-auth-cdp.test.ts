@@ -8,6 +8,8 @@ test('Midjourney starts and resumes on the site instead of replaying the OAuth h
   const callback = 'https://www.midjourney.com/__/auth/handler?state=test'
   const google = 'https://accounts.google.com/v3/signin/identifier?redirect_uri=' + encodeURIComponent(callback)
   const page = 'https://www.midjourney.com/imagine'
+  assert.equal(midjourneyLoginPage(callback), page)
+  assert.equal(midjourneyLoginPage('https://www.midjourney.com/auth/signin'), page)
   assert.equal(midjourneyLoginPage(google, callback, page), page)
   assert.equal(midjourneyLoginPage(google, callback, 'https://example.org'), 'https://www.midjourney.com/')
   assert.equal(midjourneyLoginPage(google, page), page)
