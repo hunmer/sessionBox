@@ -1,0 +1,19 @@
+{
+  "id": "sessionbox.midjourney-api",
+  "name": "Midjourney API Bridge",
+  "version": "0.1.0",
+  "description": "通过 SessionBox 已登录的 Midjourney 页面生成图片、查询任务和浏览历史。",
+  "author": {
+    "name": "SessionBox"
+  },
+  "tags": [
+    "Midjourney",
+    "API",
+    "生图"
+  ],
+  "hasView": false,
+  "defaultBehavior": {
+    "type": "browserWindow",
+    "url": "http://127.0.0.1:19207/"
+  }
+}

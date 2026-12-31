@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Midjourney Imagine</title>
+<style>
+body{font:16px/1.6 system-ui;max-width:960px;margin:5vh auto;padding:0 24px;color:#212433;background:#f6f7fa}
+textarea,select,button{font:inherit;padding:10px;border:1px solid #ccd0da;border-radius:8px}
+textarea{width:100%;box-sizing:border-box;margin:16px 0;resize:vertical}
+button{cursor:pointer;background:white}button:last-of-type{background:#263e92;color:white}
+button:disabled{opacity:.5}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px}
+img{width:100%;border-radius:8px}p{overflow-wrap:anywhere}
+</style>
+<h1>Midjourney Imagine</h1>
+<p>先在 SessionBox 打开并登录 Midjourney。生成将使用账号的速度、可见性和额度。</p>
+<select aria-label="会话"></select>
+<textarea rows="3" placeholder="输入提示词，可附加 --ar 16:9"></textarea>
+<button id="history">最近图片</button> <button id="generate">生成一组</button>
+<p role="status"></p><section></section>
+<script>
+const select = document.querySelector('select')
+const statusLine = document.querySelector('[role=status]')
+const gallery = document.querySelector('section')
+const generate = document.querySelector('#generate')
+async function request(path, body) {
+  const response = await fetch('/v1/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json', 'x-session-page': select.value },
+    body: JSON.stringify(body)
+  })
+  const data = await response.json()
+  if (!response.ok) throw Error(data.error.message)
+  return data
+}
+async function show(create) {
+  const prompt = document.querySelector('textarea').value.trim()
+  if (create && !prompt) return statusLine.textContent = '请输入提示词'
+  document.querySelectorAll('button,select').forEach(el => el.disabled = true)
+  statusLine.textContent = create ? '生成中，请勿重复提交…' : '读取中…'
+  try {
+    const result = create ? await request('images/generations', { prompt }) : await request('images/history?limit=10')
+    const images = create ? result.data : result.data.flatMap(job => job.images)
+    gallery.replaceChildren()
+    for (const { url } of images) {
+      const link = document.createElement('a')
+      link.href = url
+      link.target = '_blank'
+      link.rel = 'noopener'
+      const image = new Image()
+      image.loading = 'lazy'
+      image.src = url
+      link.append(image)
+      gallery.append(link)
+    }
+    statusLine.textContent = (result.id || '最近图片') + ' · ' + images.length + ' 张'
+  } catch (error) { statusLine.textContent = error.message }
+  finally { document.querySelectorAll('button,select').forEach(el => el.disabled = false) }
+}
+document.querySelector('#history').onclick = () => show(false)
+generate.onclick = () => show(true)
+request('sessionbox/pages').then(({ pages }) => {
+  for (const page of pages.filter(p => p.open)) select.add(new Option(page.name || page.id, page.id))
+  if (!select.length) statusLine.textContent = '请打开 Midjourney 会话后刷新'
+}).catch(error => statusLine.textContent = error.message)
+</script>
+</html>
