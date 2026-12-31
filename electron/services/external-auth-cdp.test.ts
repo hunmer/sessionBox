@@ -2,7 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { parseWindowsProcessIds, windowsProcessTreeKillArgs } from './external-auth-process.ts'
-import { isGoogleLoginHost } from './external-auth-domains.ts'
+import { isGoogleLoginHost, midjourneyLoginPage } from './external-auth-domains.ts'
+
+test('Midjourney starts and resumes on the site instead of replaying the OAuth handler', () => {
+  const callback = 'https://www.midjourney.com/__/auth/handler?state=test'
+  const google = 'https://accounts.google.com/v3/signin/identifier?redirect_uri=' + encodeURIComponent(callback)
+  const page = 'https://www.midjourney.com/imagine'
+  assert.equal(midjourneyLoginPage(google, callback, page), page)
+  assert.equal(midjourneyLoginPage(google, callback, 'https://example.org'), 'https://www.midjourney.com/')
+  assert.equal(midjourneyLoginPage(google, page), page)
+  assert.equal(midjourneyLoginPage('https://accounts.google.com/?redirect_uri=https://example.org', page), undefined)
+})
 
 test('Windows terminates the complete dedicated browser process tree', () => {
   assert.deepEqual(windowsProcessTreeKillArgs(4321), ['/PID', '4321', '/T', '/F'])

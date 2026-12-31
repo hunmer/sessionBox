@@ -25,7 +25,7 @@ async function start(browser: ExternalAuthBrowser) {
       pendingBrowser.value = browser
       notify.info('请在外部浏览器完成登录并关闭窗口，然后同步登录结果')
     } else if (result.ok) {
-      notify.success(`已同步 ${result.cookieCount || 0} 个登录 Cookie`)
+      notify.info(`已写入 ${result.cookieCount || 0} 条站点 Cookie，请在页面确认登录状态`)
       emit('dismiss')
     } else {
       notify.error({ title: '外部登录同步失败', description: result.error })

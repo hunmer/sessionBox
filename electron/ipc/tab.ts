@@ -20,6 +20,7 @@ import {
   type ExternalAuthBrowser
 } from '../services/external-auth-cdp'
 import { appendFileSync } from 'node:fs'
+import { midjourneyLoginPage } from '../services/external-auth-domains'
 
 function describeAuthUrl(value?: string): string | undefined {
   if (!value) return undefined
@@ -63,7 +64,8 @@ async function handleExternalAuthSync(
 
   const page = info.pageId ? getPageById(info.pageId) : undefined
   const syncAuth = phase === 'complete' ? completeExternalBrowserAuth : startExternalBrowserAuth
-  const returnUrl = info.lastNonAuthUrl || page?.url
+  const sitePage = midjourneyLoginPage(info.url, info.lastNonAuthUrl, page?.url)
+  const returnUrl = sitePage || info.lastNonAuthUrl || page?.url
   writeExternalAuthIpcLog('resolved-input', {
     operationId,
     tabId,
@@ -77,10 +79,10 @@ async function handleExternalAuthSync(
     returnUrl: describeAuthUrl(returnUrl),
     webContentsDestroyed: wc.isDestroyed()
   })
-  const result = await syncAuth(browser, info.url, wc.session, info.containerId, returnUrl, operationId)
+  const result = await syncAuth(browser, sitePage || info.url, wc.session, info.containerId, returnUrl, operationId)
   writeExternalAuthIpcLog('service-result', { operationId, elapsedMs: Date.now() - startedAt, result })
   if (result.ok && !result.pending && !wc.isDestroyed()) {
-    const resumeUrl = info.lastNonAuthUrl || result.finalUrl || page?.url
+    const resumeUrl = sitePage || info.lastNonAuthUrl || result.finalUrl || page?.url
     try {
       if (resumeUrl) await wc.loadURL(resumeUrl)
       else wc.reload()
