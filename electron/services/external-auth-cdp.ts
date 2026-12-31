@@ -1,9 +1,9 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, type CookiesSetDetails, type Session } from 'electron'
 import { isGoogleLoginHost } from './external-auth-domains'
-import { parseWindowsProcessIds, windowsProcessTreeKillArgs } from './external-auth-process'
+import { waitForBrowserExit } from './external-auth-process'
 
 import type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
 export type { ExternalAuthBrowser, ExternalAuthResult } from '../../shared/models'
@@ -57,7 +57,7 @@ function writeExternalAuthLog(event: string, context: Record<string, unknown>): 
   }
 }
 
-function describeAuthUrl(value?: string): string | undefined {
+function describeAuthUrl(value?: string | null): string | undefined {
   if (!value) return undefined
   try {
     const url = new URL(value)
@@ -171,7 +171,9 @@ function launchDedicatedBrowser(
     if (enableCdp) args.push('--headless=new', '--remote-debugging-port=0')
     args.push(url)
     const child = spawn(executable, args, { detached: true, stdio: 'ignore' })
-    child.once('error', () => {})
+    child.once('error', () => {
+      if (visibleBrowserProcesses.get(profileDir) === child) visibleBrowserProcesses.delete(profileDir)
+    })
     if (!enableCdp) {
       visibleBrowserProcesses.set(profileDir, child)
       child.once('exit', () => {
@@ -187,85 +189,14 @@ function launchDedicatedBrowser(
   }
 }
 
-async function stopVisibleBrowser(profileDir: string): Promise<void> {
+async function checkBrowserExit(profileDir: string, context: Record<string, unknown>): Promise<boolean> {
   const child = visibleBrowserProcesses.get(profileDir)
-  if (child && child.exitCode === null && !child.killed) {
-    if (process.platform === 'win32' && child.pid) {
-      try {
-        execFileSync('taskkill.exe', windowsProcessTreeKillArgs(child.pid), {
-          stdio: 'ignore',
-          timeout: 5000,
-          windowsHide: true
-        })
-        writeExternalAuthLog('browser-process-tree-stopped', { profileDir, pid: child.pid })
-      } catch (error) {
-        writeExternalAuthLog('browser-process-tree-stop-failed', {
-          profileDir,
-          pid: child.pid,
-          error: error instanceof Error ? error.message : String(error)
-        })
-      }
-    } else {
-      child.kill('SIGTERM')
-    }
-  }
-
-  if (process.platform === 'win32') {
-    try {
-      const output = execFileSync('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '$needle="--user-data-dir=$env:SESSIONBOX_PROFILE"; Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(chrome|msedge)[.]exe$" -and $_.CommandLine -like "*$needle*" } | Select-Object -ExpandProperty ProcessId'
-      ], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 5000,
-        windowsHide: true,
-        env: { ...process.env, SESSIONBOX_PROFILE: profileDir }
-      })
-      for (const pid of parseWindowsProcessIds(output)) {
-        if (pid === process.pid || pid === child?.pid) continue
-        try {
-          execFileSync('taskkill.exe', windowsProcessTreeKillArgs(pid), {
-            stdio: 'ignore',
-            timeout: 5000,
-            windowsHide: true
-          })
-          writeExternalAuthLog('orphan-browser-process-tree-stopped', { profileDir, pid })
-        } catch {
-          // 进程可能在枚举后刚好退出。
-        }
-      }
-    } catch (error) {
-      writeExternalAuthLog('orphan-browser-process-scan-failed', {
-        profileDir,
-        error: error instanceof Error ? error.message : String(error)
-      })
-    }
-  }
-
-  if (process.platform !== 'win32') {
-    try {
-      const output = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })
-      const profileArg = `--user-data-dir=${profileDir}`
-      for (const line of output.split(/\r?\n/)) {
-        if (!line.includes(profileArg) || !/(chrome|edge)/i.test(line)) continue
-        const pid = Number(line.trim().match(/^(\d+)/)?.[1])
-        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
-          try { process.kill(pid, 'SIGTERM') } catch { /* 进程可能刚好退出 */ }
-        }
-      }
-    } catch { /* 无法枚举时仍等待已跟踪的进程退出 */ }
-  }
-
-  const deadline = Date.now() + 5000
-  while (child?.exitCode === null && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  // Windows 终止进程树后，Chromium 还可能短暂持有 Profile 锁；给 Cookies/Preferences 一个落盘窗口。
-  if (process.platform === 'win32') await new Promise((resolve) => setTimeout(resolve, 800))
-  visibleBrowserProcesses.delete(profileDir)
+  const startedAt = Date.now()
+  const ready = await waitForBrowserExit(child)
+  writeExternalAuthLog(ready ? 'browser-ready' : 'browser-still-open', {
+    ...context, tracked: !!child, waitedMs: Date.now() - startedAt
+  })
+  return ready
 }
 
 async function waitForEndpoint(
@@ -365,7 +296,7 @@ class CdpClient {
         },
         reject: (error) => {
           clearTimeout(timer)
-          writeExternalAuthLog('cdp-command-failed', { ...this.context, id, method, elapsedMs: Date.now() - startedAt, error: error.message })
+          writeExternalAuthLog('cdp-command-failed', { ...this.context, id, method, elapsedMs: Date.now() - startedAt })
           reject(error)
         }
       })
@@ -471,16 +402,10 @@ async function importCookies(
     try {
       await targetSession.cookies.set(toElectronCookie(cookie))
       imported++
-    } catch (error) {
-      console.warn('[ExternalAuthCDP] cookie import skipped', {
-        name: cookie.name,
-        domain: cookie.domain,
-        error: error instanceof Error ? error.message : String(error)
-      })
-    }
+    } catch { /* 汇总失败数量，避免记录单条 Cookie 或异常中的敏感信息。 */ }
   }
   if (imported > 0) await targetSession.cookies.flushStore()
-  writeExternalAuthLog('cookies-imported', { ...context, imported })
+  writeExternalAuthLog('cookies-imported', { ...context, imported, skipped: selected.length - imported })
   return imported
 }
 
@@ -570,8 +495,9 @@ export async function startExternalBrowserAuth(
   const profileDir = getProfileDir(browser, containerId)
   const context = { operationId, phase: 'start', browser, profileDir }
   writeExternalAuthLog('start', { ...context, authUrl: describeAuthUrl(authUrl), originalSiteUrl: describeAuthUrl(originalSiteUrl) })
-  await stopVisibleBrowser(profileDir)
-  writeExternalAuthLog('visible-browser-stopped', context)
+  if (!await checkBrowserExit(profileDir, context)) {
+    return { ok: false, error: '请先正常关闭该容器的外部登录窗口，等待浏览器退出后重试' }
+  }
   const endpoint = await openCdpEndpoint(browser, profileDir)
   if (!endpoint) {
     writeExternalAuthLog('failed', { ...context, error: 'cdp-endpoint-unavailable' })
@@ -620,8 +546,9 @@ export async function completeExternalBrowserAuth(
   const profileDir = getProfileDir(browser, containerId)
   const context = { operationId, phase: 'complete', browser, profileDir }
   writeExternalAuthLog('start', { ...context, authUrl: describeAuthUrl(authUrl), originalSiteUrl: describeAuthUrl(originalSiteUrl) })
-  await stopVisibleBrowser(profileDir)
-  writeExternalAuthLog('visible-browser-stopped', context)
+  if (!await checkBrowserExit(profileDir, context)) {
+    return { ok: false, error: '请先正常关闭该容器的外部登录窗口，等待浏览器退出后重试' }
+  }
   const endpoint = await openCdpEndpoint(browser, profileDir)
   if (!endpoint) {
     writeExternalAuthLog('failed', { ...context, error: 'cdp-endpoint-unavailable' })
@@ -651,10 +578,7 @@ export async function completeExternalBrowserAuth(
     writeExternalAuthLog('complete', { ...context, cookieCount, finalUrl: describeAuthUrl(seedUrl) })
     return { ok: true, cookieCount, finalUrl: seedUrl || undefined }
   } catch (error) {
-    writeExternalAuthLog('failed', {
-      ...context,
-      error: error instanceof Error ? error.message : String(error)
-    })
+    writeExternalAuthLog('failed', { ...context, reason: 'sync-failed' })
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   } finally {
     client.close()

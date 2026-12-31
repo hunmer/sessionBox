@@ -21,6 +21,7 @@ import {
 } from '../services/external-auth-cdp'
 import { appendFileSync } from 'node:fs'
 import { midjourneyLoginPage } from '../services/external-auth-domains'
+import { verifyMidjourneyLogin } from '../services/external-auth-verification'
 
 function describeAuthUrl(value?: string): string | undefined {
   if (!value) return undefined
@@ -80,25 +81,35 @@ async function handleExternalAuthSync(
     webContentsDestroyed: wc.isDestroyed()
   })
   const result = await syncAuth(browser, sitePage || info.url, wc.session, info.containerId, returnUrl, operationId)
-  writeExternalAuthIpcLog('service-result', { operationId, elapsedMs: Date.now() - startedAt, result })
+  writeExternalAuthIpcLog('service-result', {
+    operationId, elapsedMs: Date.now() - startedAt, ok: result.ok, pending: result.pending, cookieCount: result.cookieCount
+  })
   if (result.ok && !result.pending && !wc.isDestroyed()) {
     const resumeUrl = sitePage || info.lastNonAuthUrl || result.finalUrl || page?.url
     try {
       if (resumeUrl) await wc.loadURL(resumeUrl)
       else wc.reload()
       writeExternalAuthIpcLog('resume-complete', { operationId, resumeUrl: describeAuthUrl(resumeUrl) })
-    } catch (error) {
+    } catch {
       writeExternalAuthIpcLog('resume-failed', {
         operationId,
-        resumeUrl: describeAuthUrl(resumeUrl),
-        error: error instanceof Error ? error.message : String(error)
+        resumeUrl: describeAuthUrl(resumeUrl)
       })
       return { ok: false, error: 'Cookie 已同步，但恢复原页面失败' }
     }
+    if (resumeUrl?.startsWith('https://www.midjourney.com/')) {
+      const observation = await verifyMidjourneyLogin(wc)
+      result.loginStatus = observation.status
+      writeExternalAuthIpcLog('login-verification', {
+        operationId, tabId, containerId: info.containerId, browser, elapsedMs: Date.now() - startedAt,
+        cookieCount: result.cookieCount, ...observation
+      })
+    }
   } else if (result.ok && !result.pending) {
     writeExternalAuthIpcLog('resume-skipped', { operationId, reason: 'webcontents-destroyed' })
+    return { ok: false, error: 'Cookie 已写入，但目标标签已关闭，无法验证登录状态' }
   }
-  writeExternalAuthIpcLog('return', { operationId, elapsedMs: Date.now() - startedAt, result })
+  writeExternalAuthIpcLog('return', { operationId, elapsedMs: Date.now() - startedAt, ok: result.ok, loginStatus: result.loginStatus })
   return result
 }
 

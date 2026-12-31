@@ -245,6 +245,7 @@ export type ExternalAuthBrowser = 'chrome' | 'edge'
 
 export interface ExternalAuthResult {
   ok: boolean
+  loginStatus?: 'signed-in' | 'signed-out' | 'unknown'
   pending?: boolean
   cookieCount?: number
   finalUrl?: string

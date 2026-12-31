@@ -407,6 +407,7 @@ onUnmounted(() => {
   >
     <ExternalAuthBanner
       v-if="activeAuthTabId"
+      :key="activeAuthTabId"
       :tab-id="activeAuthTabId"
       class="absolute inset-x-0 top-0 z-20"
       @dismiss="dismissAuthBanner(activeAuthTabId)"

@@ -219,6 +219,7 @@ function hotspotClass(position: SplitDropPosition): string {
 
     <ExternalAuthBanner
       v-if="authTabId"
+      :key="authTabId"
       :tab-id="authTabId"
       class="absolute inset-x-0 z-20"
       :class="manualAdjustEnabled ? 'top-9' : 'top-0'"
