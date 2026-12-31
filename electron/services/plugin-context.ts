@@ -7,6 +7,9 @@ import { getSessionApiSettings } from './store'
 import { writePluginLog } from './plugin-log'
 import { pluginGateway } from './plugin-gateway'
 
+// 会话网关由插件共享。同一实例重复启动只登记一次，最后一个使用者退出时才关闭。
+const sessionServerUsers = new Set<PluginContext>()
+
 export function createPluginContext(
   pluginInfo: PluginInfo,
   storage: PluginStorage,
@@ -28,7 +31,17 @@ export function createPluginContext(
 
   const context: PluginContext = {
     session: sessionService,
-    sessionServer: { start: () => { const config = getSessionApiSettings(); startSessionApiServer(config.port, config.token); return config }, stop: stopSessionApiServer },
+    sessionServer: {
+      start() {
+        const config = getSessionApiSettings()
+        startSessionApiServer(config.port, config.token)
+        sessionServerUsers.add(context)
+        return config
+      },
+      stop() {
+        if (sessionServerUsers.delete(context) && sessionServerUsers.size === 0) stopSessionApiServer()
+      }
+    },
     gateway: {
       register: (port: number) => pluginGateway.register(pluginInfo.id, port),
       unregister: () => pluginGateway.unregister(pluginInfo.id)
@@ -86,6 +99,7 @@ export function createPluginContext(
   }
 
   const cleanupEvents = () => {
+    context.sessionServer.stop()
     for (const { event, handler } of registeredHandlers) {
       eventBus.off(event, handler)
     }

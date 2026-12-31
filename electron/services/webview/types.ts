@@ -1,4 +1,4 @@
-import type { Session } from 'electron'
+import type { BrowserWindow, Session } from 'electron'
 import type { BaseTabView } from './tab-view'
 
 export const BLOCKED_SCHEMES = [
@@ -30,6 +30,8 @@ export interface ViewEntry {
   pageId: string
   containerId: string
   lastActiveAt: number
+  googleLoginWindow?: BrowserWindow
+  googleLogin?: { mode: 'chrome' | 'internal' | 'cancelled'; url: string; source: string }
   lastNonAuthUrl?: string
 }
 

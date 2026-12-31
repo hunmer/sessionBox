@@ -33,6 +33,9 @@ export function createTabApi() {
     openInNewWindow: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:open-in-new-window', tabId),
     openAtTaskbar: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:open-at-taskbar', tabId),
     openInBrowser: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:open-in-browser', tabId),
+    dismissGoogleLogin: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:dismiss-google-login', tabId),
+    chooseGoogleLogin: (tabId: string): Promise<'chrome' | 'continue' | 'cancel' | null> =>
+      ipcRenderer.invoke('tab:choose-google-login', tabId),
     syncExternalAuth: (
       tabId: string,
       browser: ExternalAuthBrowser,

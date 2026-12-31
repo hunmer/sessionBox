@@ -19,7 +19,6 @@ const preview = ref<{ targetPaneId: string; position: SplitDropPosition } | null
 const showAddDialog = ref(false)
 const pendingAddTabPaneId = ref<string | null>(null)
 const fullscreenPaneId = ref<string | null>(null)
-const dismissedAuthUrls = ref<Record<string, string>>({})
 const dismissedChromeStoreUrls = ref<Record<string, string>>({})
 
 const paneMap = computed<Record<string, SplitPane | undefined>>(() =>
@@ -43,16 +42,6 @@ const shouldRenderSplitLayout = computed(() =>
   splitStore.isSplitActive && !tabStore.isInternalPage
 )
 
-function isGoogleAuthUrl(url?: string): boolean {
-  if (!url) return false
-  try {
-    const hostname = new URL(url).hostname.toLowerCase()
-    return hostname === 'accounts.google.com' || hostname === 'accounts.google.cn'
-  } catch {
-    return false
-  }
-}
-
 function isChromeExtensionUrl(url?: string): boolean {
   if (!url) return false
   try {
@@ -67,8 +56,8 @@ function isChromeExtensionUrl(url?: string): boolean {
 
 function shouldShowAuthBanner(tabId?: string | null): boolean {
   if (!tabId) return false
-  const url = tabStore.tabs.find((tab) => tab.id === tabId)?.url
-  return isGoogleAuthUrl(url) && dismissedAuthUrls.value[tabId] !== url
+  const login = tabStore.googleLogins.get(tabId)
+  return !!login && !login.dismissed
 }
 
 function shouldShowChromeExtensionBanner(tabId?: string | null): boolean {
@@ -78,9 +67,11 @@ function shouldShowChromeExtensionBanner(tabId?: string | null): boolean {
 }
 
 function dismissAuthBanner(tabId: string) {
-  const url = tabStore.tabs.find((tab) => tab.id === tabId)?.url
-  if (!url) return
-  dismissedAuthUrls.value = { ...dismissedAuthUrls.value, [tabId]: url }
+  const login = tabStore.googleLogins.get(tabId)
+  if (login?.chromeHandoff) {
+    tabStore.googleLogins.delete(tabId)
+    void window.api.tab.dismissGoogleLogin(tabId)
+  } else if (login) login.dismissed = true
   nextTick(() => sendPaneBounds())
 }
 
@@ -329,7 +320,7 @@ watch(
     splitStore.manualAdjustEnabled,
     splitStore.activePanes.map((pane) => {
       const tab = tabStore.tabs.find((item) => item.id === pane.activeTabId)
-      return `${pane.activeTabId || ''}:${tab?.url || ''}:${dismissedAuthUrls.value[pane.activeTabId || ''] || ''}:${dismissedChromeStoreUrls.value[pane.activeTabId || ''] || ''}`
+      return `${pane.activeTabId || ''}:${tab?.url || ''}:${shouldShowAuthBanner(pane.activeTabId)}:${dismissedChromeStoreUrls.value[pane.activeTabId || ''] || ''}`
     }).join(',')
   ],
   () => {

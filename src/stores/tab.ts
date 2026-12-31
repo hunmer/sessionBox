@@ -1,3 +1,5 @@
+import { isGoogleAuthUrl } from '../../shared/google-login'
+import type { ExternalAuthBrowser } from '../../shared/models'
 import { defineStore } from 'pinia'
 import { ref, computed, watch, nextTick } from 'vue'
 import { type Ref, type ComputedRef } from 'vue'
@@ -50,12 +52,21 @@ type GroupedTab = Tab & { groupName: string; groupColor?: string; isGroupStart: 
 
 // ====== Store 上下文接口 ======
 
+interface GoogleLoginState {
+  chromeHandoff?: boolean
+  prompted: boolean
+  dismissed: boolean
+  pendingBrowser: ExternalAuthBrowser | null
+  syncing: ExternalAuthBrowser | null
+}
+
 interface TabStoreContext {
   tabs: Ref<Tab[]>
   tabsById: ComputedRef<Map<string, Tab>>
   activeTabId: Ref<string | null>
   tabGroupFilterId: Ref<string | null>
   navStates: Ref<Map<string, NavState>>
+  googleLogins: Ref<Map<string, GoogleLoginState>>
   favicons: Ref<Map<string, string>>
   faviconVersions: Ref<Map<string, number>>
   frozenTabIds: Ref<Set<string>>
@@ -114,6 +125,7 @@ function cleanupTabState(
 ) {
   ctx.tabs.value = ctx.tabs.value.filter((t) => t.id !== tabId)
   ctx.navStates.value.delete(tabId)
+  ctx.googleLogins.value.delete(tabId)
   ctx.favicons.value.delete(tabId)
   ctx.proxyInfos.value.delete(tabId)
   ctx.zoomLevels.value.delete(tabId)
@@ -606,6 +618,27 @@ function registerLifecycleListeners(ctx: TabStoreContext) {
 }
 
 function registerMetadataListeners(ctx: TabStoreContext) {
+  function updateGoogleLogin(tabId: string, active: boolean) {
+    const logins = ctx.googleLogins.value
+    if (!active) {
+      logins.delete(tabId)
+    } else if (!logins.has(tabId)) {
+      logins.set(tabId, { prompted: false, dismissed: false, pendingBrowser: null, syncing: null })
+    }
+  }
+
+  api.on('tab:chrome-login', (tabId: unknown) => {
+    if (typeof tabId !== 'string' || !ctx.tabsById.value.has(tabId)) return
+    ctx.googleLogins.value.set(tabId, {
+      chromeHandoff: true, prompted: false, dismissed: false, pendingBrowser: null, syncing: null
+    })
+  })
+
+  api.on('tab:google-login-window', (tabId: unknown, open: unknown) => {
+    const tab = ctx.tabsById.value.get(tabId as string)
+    if (tab) updateGoogleLogin(tab.id, open === true || isGoogleAuthUrl(tab.url))
+  })
+
   api.on('tab:set-group-filter', (groupId: unknown) => {
     ctx.tabGroupFilterId.value = groupId as string | null
   })
@@ -623,6 +656,7 @@ function registerMetadataListeners(ctx: TabStoreContext) {
     const t = ctx.tabsById.value.get(tabId as string)
     if (t) {
       t.url = url as string
+      if (!ctx.googleLogins.value.get(t.id)?.chromeHandoff) updateGoogleLogin(t.id, isGoogleAuthUrl(t.url))
       api.tab.update(tabId as string, { url: url as string })
       useHistoryStore().addHistory(url as string, t.title)
     }
@@ -757,6 +791,7 @@ export const useTabStore = defineStore('tab', () => {
   const activeTabId = ref<string | null>(null)
   const tabGroupFilterId = ref<string | null>(null)
   const navStates = ref<Map<string, NavState>>(new Map())
+  const googleLogins = ref(new Map<string, GoogleLoginState>())
   const favicons = ref<Map<string, string>>(new Map())
   const faviconVersions = ref<Map<string, number>>(new Map())
   const frozenTabIds = ref<Set<string>>(new Set())
@@ -871,7 +906,7 @@ export const useTabStore = defineStore('tab', () => {
 
   // -- Context（传给提取出的外部函数）--
   const ctx: TabStoreContext = {
-    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions,
+    tabs, tabsById, activeTabId, tabGroupFilterId, navStates, googleLogins, favicons, faviconVersions,
     frozenTabIds, closingTabIds, proxyInfos, mutedSites, zoomLevels, pendingExternalUrl,
     recentlyClosedTabs, sortedTabs, workspaceTabs, listenersReady, restoreReady
   }
@@ -973,7 +1008,7 @@ export const useTabStore = defineStore('tab', () => {
   })
 
   return {
-    tabs, activeTabId, tabGroupFilterId, navStates, favicons, faviconVersions, frozenTabIds, closingTabIds,
+    tabs, activeTabId, tabGroupFilterId, navStates, googleLogins, favicons, faviconVersions, frozenTabIds, closingTabIds,
     sortedTabs, workspaceTabs, groupedWorkspaceTabs, activeTab, activeNavState, activeProxyInfo,
     isInternalPage, internalPagePath, tabLayout, toggleLayout, setTabLayout, bookmarkBarVisible, toggleBookmarkBar,
     tabPageLabelVisible, toggleTabPageLabel,

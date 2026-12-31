@@ -1,3 +1,5 @@
+import { isGoogleAuthUrl } from '../../shared/google-login'
+import { chooseGoogleLogin } from '../services/webview/events'
 import { app, ipcMain, BrowserWindow, shell } from 'electron'
 import { join } from 'path'
 import {
@@ -63,7 +65,9 @@ async function handleExternalAuthSync(
 
   const page = info.pageId ? getPageById(info.pageId) : undefined
   const syncAuth = phase === 'complete' ? completeExternalBrowserAuth : startExternalBrowserAuth
-  const returnUrl = info.lastNonAuthUrl || page?.url
+  const login = webviewManager.getGoogleLogin(tabId)
+  const external = login?.mode === 'chrome' ? login : undefined
+  const returnUrl = external?.source || info.lastNonAuthUrl || page?.url
   writeExternalAuthIpcLog('resolved-input', {
     operationId,
     tabId,
@@ -77,12 +81,33 @@ async function handleExternalAuthSync(
     returnUrl: describeAuthUrl(returnUrl),
     webContentsDestroyed: wc.isDestroyed()
   })
-  const result = await syncAuth(browser, info.url, wc.session, info.containerId, returnUrl, operationId)
+  const child = webviewManager.getGoogleLoginWindow(tabId)
+  const authUrl = external?.url ?? child?.webContents.getURL() ?? info.url
+  const result = await syncAuth(browser, authUrl, wc.session, info.containerId, returnUrl, operationId)
+  if (result.ok && child && !child.isDestroyed()) {
+    if (result.pending) child.hide()
+    else child.destroy()
+  }
   writeExternalAuthIpcLog('service-result', {
     operationId, elapsedMs: Date.now() - startedAt, ok: result.ok, pending: result.pending, cookieCount: result.cookieCount
   })
   if (result.ok && !result.pending && !wc.isDestroyed()) {
-    const resumeUrl = info.lastNonAuthUrl || result.finalUrl || page?.url
+    if (external) {
+      const sameLogin = webviewManager.getGoogleLogin(tabId) === external
+      if (sameLogin) webviewManager.clearGoogleLogin(tabId)
+      // 仅恢复从原站发起的登录。站内中转页可能已覆盖 lastNonAuthUrl，不能重放授权请求。
+      const source = URL.parse(external.source)
+      const current = URL.parse(info.url)
+      const atRedirect = current?.pathname === '/auth/redirect' && current.origin === source?.origin
+      if (!sameLogin || external.url !== external.source || source?.protocol !== 'https:'
+        || isGoogleAuthUrl(external.source) || source.pathname === '/auth/redirect'
+        || (info.url !== external.source && !atRedirect)
+        || wc.getURL() !== info.url || wc.isLoadingMainFrame()) {
+        writeExternalAuthIpcLog('resume-skipped', { operationId, reason: 'handoff-not-resumable' })
+        return result
+      }
+    }
+    const resumeUrl = external?.source || info.lastNonAuthUrl || result.finalUrl || page?.url
     try {
       if (resumeUrl) await wc.loadURL(resumeUrl)
       else wc.reload()
@@ -347,6 +372,19 @@ export function registerTabIpcHandlers(): void {
     if (!info) throw new Error(`Tab ${tabId} 不存在`)
 
     await shell.openExternal(info.url)
+  })
+
+  ipcMain.handle('tab:choose-google-login', (_event, tabId: string) => {
+    const login = webviewManager.getGoogleLogin(tabId)
+    if (login) return login.mode === 'chrome' ? 'chrome' : 'continue'
+    const win = webviewManager.getMainWindow()
+    if (!win || win.isDestroyed() || !isGoogleAuthUrl(webviewManager.getViewInfo(tabId)?.url)) return null
+    const choice = chooseGoogleLogin(win)
+    return choice === 'internal' ? 'continue' : choice === 'cancelled' ? 'cancel' : 'chrome'
+  })
+
+  ipcMain.handle('tab:dismiss-google-login', (_event, tabId: string) => {
+    webviewManager.clearGoogleLogin(tabId)
   })
 
   // 使用已开放 CDP 的 Chrome/Edge 完成 Google 登录，并仅同步目标站 Cookie。

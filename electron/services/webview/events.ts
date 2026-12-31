@@ -1,4 +1,5 @@
-import { BrowserWindow, clipboard, Menu } from 'electron'
+import { isGoogleAuthUrl } from '../../../shared/google-login'
+import { BrowserWindow, clipboard, dialog, Menu } from 'electron'
 import type { Session } from 'electron'
 import type { ViewEntry } from './types'
 import type { BaseTabView } from './tab-view'
@@ -11,6 +12,51 @@ import { isExternalDownloaderReady, launchExternalDownload } from '../external-d
 import { trackDownload } from '../system-downloads'
 import { resolveDownloadPath } from '../download-path'
 import { join } from 'path'
+
+function isGoogleHandler(target: URL | null): boolean {
+  return target?.protocol === 'https:' && target.pathname === '/__/auth/handler'
+    && target.searchParams.get('providerId') === 'google.com'
+    && ['signInViaPopup', 'signInViaRedirect'].includes(target.searchParams.get('authType') ?? '')
+}
+
+export function chooseGoogleLogin(win: BrowserWindow, startFromSite = false): 'chrome' | 'internal' | 'cancelled' {
+  const choice = dialog.showMessageBoxSync(win, {
+    type: 'question',
+    title: 'Google 登录',
+    message: '使用 Chrome 完成 Google 登录？',
+    detail: (startFromSite ? '请在 Chrome 打开的原网站再次点击 Google 登录。' : 'SessionBox 会保留当前页面。')
+      + (process.platform === 'darwin'
+        ? '完成登录后，请在专用 Chrome 窗口按 ⌘Q 退出，再回到此标签同步。'
+        : '完成登录后，请退出专用 Chrome 浏览器，再回到此标签同步。'),
+    buttons: ['使用 Chrome', '继续在 SessionBox 登录', '取消'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true
+  })
+  return choice === 0 ? 'chrome' : choice === 1 ? 'internal' : 'cancelled'
+}
+
+// 在创建窗口或放行导航前作出选择，保留内置登录的 POST 和 opener。
+export function allowGoogleLogin(entry: ViewEntry, win: BrowserWindow, url: string, popup = false): boolean {
+  // 网站拒绝弹窗后的回退可能先经过站内地址。同步或取消前，保留当前主框架。
+  if (entry.googleLogin?.mode === 'chrome') return false
+  const handler = isGoogleHandler(URL.parse(url))
+  if (!handler && !isGoogleAuthUrl(url)) return true
+  if (entry.googleLogin?.mode === 'internal') return true
+  // 拒绝弹窗后，网站可能自动切换到原页登录。取消操作也要覆盖这次回退。
+  if (!popup && entry.googleLogin?.mode === 'cancelled') {
+    entry.googleLogin = undefined
+    return false
+  }
+  const source = entry.view.webContents.getURL() || entry.lastNonAuthUrl || ''
+  const startFromSite = handler && /^https?:\/\//.test(source) && !isGoogleHandler(URL.parse(source))
+  const mode = chooseGoogleLogin(win, startFromSite)
+  if (mode === 'cancelled' && !popup) return false
+  // Firebase 弹窗依赖发起页面的登录状态，外部浏览器需要从站内开始。
+  entry.googleLogin = { mode, url: startFromSite ? source : url, source }
+  if (mode === 'chrome') win.webContents.send('on:tab:chrome-login', entry.tabId)
+  return mode === 'internal'
+}
 
 export function setupEventForwarding(
   tabId: string,
@@ -26,14 +72,6 @@ export function setupEventForwarding(
 
   const isWebUrl = (url: string) => url.startsWith('http://') || url.startsWith('https://') || url.startsWith('file:///')
   const canSend = () => !win.isDestroyed() && views.get(tabId)?.view === view
-  const isGoogleAuthUrl = (url: string) => {
-    try {
-      const hostname = new URL(url).hostname.toLowerCase()
-      return hostname === 'accounts.google.com' || hostname === 'accounts.google.cn'
-    } catch {
-      return false
-    }
-  }
 
   // 自动嗅探
   const autoSniff = (url: string) => {
@@ -50,21 +88,78 @@ export function setupEventForwarding(
     }
   }
 
+  // 主框架登录优先。以导航和窗口生命周期为准，不猜测站点何时回退到原页。
+  let redirectingToGoogle = false
+  function trackLoginNavigation(url: string) {
+    redirectingToGoogle = isGoogleAuthUrl(url) || isGoogleHandler(URL.parse(url))
+    const child = views.get(tabId)?.googleLoginWindow
+    if (redirectingToGoogle && canSend() && child && !child.isDestroyed()) child.destroy()
+  }
+
   wc.setWindowOpenHandler(({ url, disposition, frameName }) => {
     const entry = views.get(tabId)
-    const accepted = isWebUrl(url) && !!entry && canSend()
+    if (!entry || !canSend() || !isWebUrl(url) || entry.googleLogin?.mode === 'chrome') return { action: 'deny' }
+    const target = URL.parse(url)
+    const login = isGoogleAuthUrl(url) || isGoogleHandler(target)
     console.log('[WebviewManager] window open requested', {
-      tabId,
-      pageId: entry?.pageId ?? null,
-      origin: URL.parse(url)?.origin,
-      disposition,
-      frameName,
-      accepted
+      tabId, pageId: entry.pageId, origin: target?.origin, login, disposition, frameName
     })
-    if (accepted) {
+    if (!login) {
       win.webContents.send('on:tab:open-url', entry.pageId, url, entry.lastNonAuthUrl || wc.getURL())
+      return { action: 'deny' }
     }
-    return { action: 'deny' }
+    const source = wc.getURL()
+    if (redirectingToGoogle || isGoogleAuthUrl(source) || isGoogleHandler(URL.parse(source))) {
+      return { action: 'deny' }
+    }
+    if (entry.googleLoginWindow && !entry.googleLoginWindow.isDestroyed()) {
+      entry.googleLoginWindow.show()
+      entry.googleLoginWindow.focus()
+      return { action: 'deny' }
+    }
+    if (!allowGoogleLogin(entry, win, url, true)) return { action: 'deny' }
+    // 由 Chromium 创建真正的子窗口，保留 window.opener、POST 数据和站点回调。
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        parent: win, show: false, width: 540, height: 740, autoHideMenuBar: true,
+        webPreferences: {
+          session: wc.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false
+        }
+      }
+    }
+  })
+
+  wc.on('did-create-window', (child) => {
+    const entry = views.get(tabId)
+    if (!entry || !canSend() || redirectingToGoogle || entry.googleLoginWindow) {
+      child.destroy()
+      return
+    }
+    entry.googleLoginWindow = child
+    const popup = child.webContents
+    popup.setWindowOpenHandler(() => ({ action: 'deny' }))
+    child.once('ready-to-show', () => {
+      if (canSend() && !child.isDestroyed()) child.show()
+    })
+    let notified = false
+    function notifyLogin(url: string) {
+      if (notified || !isGoogleAuthUrl(url) || !canSend() || entry?.googleLoginWindow !== child) return
+      notified = true
+      win.webContents.send('on:tab:google-login-window', tabId, true)
+    }
+    popup.on('did-navigate', (_event, url) => notifyLogin(url))
+    popup.on('did-fail-load', (_event, code, _reason, url, main) => {
+      if (main && code !== -3 && popup.getURL() === url) notifyLogin(url)
+    })
+    child.once('closed', () => {
+      if (entry.googleLoginWindow !== child) return
+      entry.googleLoginWindow = undefined
+      if (!redirectingToGoogle) entry.googleLogin = undefined
+      if (notified && canSend() && !redirectingToGoogle) {
+        win.webContents.send('on:tab:google-login-window', tabId, false)
+      }
+    })
   })
 
   // Keep guest-page script failures in the persistent procm log. Electron's
@@ -89,13 +184,19 @@ export function setupEventForwarding(
     // })
   })
 
-  wc.on('will-navigate', (event, url) => {
-    if (!isWebUrl(url)) event.preventDefault()
-  })
-
-  wc.on('will-redirect', (event, url) => {
-    if (!isWebUrl(url)) event.preventDefault()
-  })
+  function beforeNavigation(event: { isMainFrame: boolean; preventDefault(): void }, url: string) {
+    if (!isWebUrl(url)) return event.preventDefault()
+    if (!event.isMainFrame || !canSend()) return
+    const entry = views.get(tabId)
+    if (entry && !allowGoogleLogin(entry, win, url)) {
+      redirectingToGoogle = false
+      event.preventDefault()
+      return
+    }
+    trackLoginNavigation(url)
+  }
+  wc.on('will-navigate', beforeNavigation)
+  wc.on('will-redirect', beforeNavigation)
 
   wc.on('page-title-updated', (_event, title) => {
     if (canSend()) win.webContents.send('on:tab:title-updated', tabId, title)
@@ -141,8 +242,12 @@ export function setupEventForwarding(
   })
 
   wc.on('did-navigate', (_event, url) => {
+    trackLoginNavigation(url)
     const entry = views.get(tabId)
-    if (entry && !isGoogleAuthUrl(url)) entry.lastNonAuthUrl = url
+    if (entry && !redirectingToGoogle) {
+      entry.lastNonAuthUrl = url
+      if (!entry.googleLoginWindow && entry.googleLogin?.mode !== 'chrome') entry.googleLogin = undefined
+    }
     pluginEventBus.emit('tab:navigated', { tabId, url })
     if (canSend()) win.webContents.send('on:tab:url-updated', tabId, url)
     onNavState()
@@ -150,7 +255,8 @@ export function setupEventForwarding(
     autoSniff(url)
   })
 
-  wc.on('did-navigate-in-page', (_event, url) => {
+  wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (!isMainFrame) return
     const entry = views.get(tabId)
     if (entry && !isGoogleAuthUrl(url)) entry.lastNonAuthUrl = url
     if (canSend()) win.webContents.send('on:tab:url-updated', tabId, url)
@@ -171,13 +277,22 @@ export function setupEventForwarding(
   })
   wc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame) return
+    // 失败页不会触发 did-navigate。忽略已取消或已被下一次导航替换的请求。
+    if (errorCode !== -3 && canSend() && views.get(tabId)?.googleLogin?.mode !== 'chrome'
+      && !wc.isDestroyed() && wc.getURL() === validatedURL) {
+      redirectingToGoogle = false
+      if (isGoogleAuthUrl(validatedURL)) {
+        win.webContents.send('on:tab:url-updated', tabId, validatedURL)
+        onNavState()
+      }
+    }
     console.error('[WebviewManager] navigation failed', {
       tabId,
       webContentsId: wc.id,
       sessionStoragePath: wc.session.getStoragePath(),
       errorCode,
       errorDescription,
-      validatedURL
+      validatedURL: URL.parse(validatedURL)?.origin
     })
   })
   wc.on('render-process-gone', (_event, details) => {

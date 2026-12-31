@@ -166,6 +166,69 @@ test('新建容器默认 SessionBox，选择 Chrome 后独立保存并重置下�
   assert.equal(form.editType.value, 'sessionbox')
 })
 
+test('只在可见标签进入 Google 登录时询问一次，切换标签仍可同步，离开后可再次询问', async () => {
+  const listeners = {}, calls = []
+  const api = {
+    on: (name, fn) => { listeners[name] = fn },
+    tab: {
+      update() {},
+      chooseGoogleLogin: async id => { calls.push(['choose', id]); return 'chrome' },
+      syncExternalAuth: async (id, browser, phase) => {
+        calls.push([id, browser, phase])
+        return { ok: true, pending: phase === 'start' }
+      },
+    },
+  }
+  const store = vue.reactive({ googleLogins: new Map() })
+  const services = {
+    defineStore() {}, useTabStore: () => store, useHistoryStore: () => ({ addHistory() {} }),
+    useNotification: () => ({ loading() {}, dismiss() {}, info() {} }),
+    ...run(read('../shared/google-login.ts'), {}),
+  }
+  let mount
+  const globals = {
+    window: { api }, defineProps: () => ({ tabId: 'a' }), defineEmits: () => () => {},
+    require: id => id === 'vue' ? { ...vue, onMounted: fn => { mount = fn } } : services,
+  }
+  const { registerMetadataListeners } = run(read('./stores/tab.ts') + '\nexport { registerMetadataListeners }', globals)
+  registerMetadataListeners({ tabsById: vue.ref(new Map([['a', { id: 'a' }]])), googleLogins: vue.toRef(store, 'googleLogins') })
+  const navigate = url => listeners['tab:url-updated']('a', url)
+  const child = open => listeners['tab:google-login-window']('a', open)
+  const banner = () => run(setup('./components/tabs/ExternalAuthBanner.vue') + '\nexport { start }', globals)
+  navigate('https://accounts.google.com/signin')
+  assert.deepEqual(calls, [])
+  banner()
+  await mount()
+  navigate('https://accounts.google.com/signin/password')
+  const next = banner()
+  await mount()
+  await next.start('chrome')
+  assert.deepEqual(calls, [['choose', 'a'], ['a', 'chrome', 'start'], ['a', 'chrome', 'complete']])
+  navigate('https://site.test/')
+  assert.equal(store.googleLogins.size, 0)
+  navigate('https://accounts.google.cn/signin')
+  banner()
+  await mount()
+  assert.equal(calls.filter(([name]) => name === 'choose').length, 2)
+  navigate('https://site.test/')
+  child(true)
+  banner()
+  await mount()
+  assert.equal(calls.filter(([name]) => name === 'choose').length, 3)
+  child(false)
+  assert.equal(store.googleLogins.size, 0)
+  listeners['tab:chrome-login']('a')
+  banner()
+  await mount()
+  assert.equal(calls.filter(([name]) => name === 'choose').length, 3)
+  assert.deepEqual(calls.at(-1), ['a', 'chrome', 'start'])
+  navigate('https://site.test/#login')
+  const resumed = banner()
+  await mount()
+  await resumed.start('chrome')
+  assert.deepEqual(calls.at(-1), ['a', 'chrome', 'complete'])
+})
+
 test('连续关闭 1000 个标签并收到迟到的缩放响应后，历史状态不残留', async () => {
   const { cleanupTabState, fetchZoomLevelAction } = run(
     read('./stores/tab.ts') + '\nexport { cleanupTabState, fetchZoomLevelAction }',
@@ -174,7 +237,7 @@ test('连续关闭 1000 个标签并收到迟到的缩放响应后，历史状�
   )
   const ctx = { tabs: vue.ref([]) }
   ctx.tabsById = vue.computed(() => new Map(ctx.tabs.value.map(tab => [tab.id, tab])))
-  const fields = ['navStates', 'favicons', 'proxyInfos', 'zoomLevels', 'frozenTabIds', 'closingTabIds']
+  const fields = ['navStates', 'googleLogins', 'favicons', 'proxyInfos', 'zoomLevels', 'frozenTabIds', 'closingTabIds']
   for (const key of fields) ctx[key] = vue.ref(new Map())
   const pending = []
   for (let i = 0; i < 1000; i++) {

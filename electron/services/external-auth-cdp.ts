@@ -1,5 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, type CookiesSetDetails, type Session } from 'electron'
 import { isGoogleLoginHost } from './external-auth-domains'
@@ -46,6 +46,23 @@ interface CdpCookieParam {
 }
 
 const visibleBrowserProcesses = new Map<string, ChildProcess>()
+
+// macOS 关闭最后一个窗口后，浏览器仍可能持有此配置。重启 SessionBox 后也要识别它。
+function hasMacLoginBrowser(browser: ExternalAuthBrowser, profileDir: string): boolean {
+  if (process.platform !== 'darwin') return false
+  try {
+    const pid = readlinkSync(join(profileDir, 'SingletonLock')).match(/-(\d+)$/)?.[1]
+    if (!pid) return false
+    const command = execFileSync('/bin/ps', ['-ww', '-p', pid, '-o', 'command='], {
+      encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore']
+    }).trim()
+    return executableCandidates(browser).some(exe => command.startsWith(exe + ' '))
+      && (command + ' ').includes(' --user-data-dir=' + profileDir + ' ')
+      && !command.includes(' --headless')
+  } catch {
+    return false
+  }
+}
 
 function writeExternalAuthLog(event: string, context: Record<string, unknown>): void {
   try {
@@ -133,16 +150,16 @@ async function findEndpoint(browser: ExternalAuthBrowser, profileDir: string): P
   return null
 }
 
-function launchDedicatedBrowser(
+async function launchDedicatedBrowser(
   browser: ExternalAuthBrowser,
   profileDir: string,
   url: string,
   enableCdp: boolean
-): boolean {
+): Promise<ChildProcess | null> {
   const executable = executableCandidates(browser).find((candidate) =>
     process.platform === 'linux' ? true : existsSync(candidate)
   )
-  if (!executable) return false
+  if (!executable) return null
 
   try {
     mkdirSync(profileDir, { recursive: true })
@@ -156,10 +173,17 @@ function launchDedicatedBrowser(
     if (enableCdp) args.push('--headless=new', '--remote-debugging-port=0')
     args.push(url)
     const child = spawn(executable, args, { detached: true, stdio: 'ignore' })
-    child.once('error', () => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      writeExternalAuthLog('browser-spawn-failed', { browser, enableCdp, code: error.code })
       if (visibleBrowserProcesses.get(profileDir) === child) visibleBrowserProcesses.delete(profileDir)
     })
-    if (!enableCdp) {
+    const spawned = await new Promise<boolean>(resolve => {
+      child.once('spawn', () => resolve(true))
+      child.once('error', () => resolve(false))
+    })
+    if (!spawned) return null
+    writeExternalAuthLog('browser-spawned', { browser, enableCdp, pid: child.pid })
+    if (!enableCdp && !visibleBrowserProcesses.has(profileDir)) {
       visibleBrowserProcesses.set(profileDir, child)
       child.once('exit', () => {
         if (visibleBrowserProcesses.get(profileDir) === child) {
@@ -168,9 +192,9 @@ function launchDedicatedBrowser(
       })
     }
     child.unref()
-    return true
+    return child
   } catch {
-    return false
+    return null
   }
 }
 
@@ -198,11 +222,11 @@ async function waitForEndpoint(
   return null
 }
 
-async function openCdpEndpoint(browser: ExternalAuthBrowser, profileDir: string): Promise<string | null> {
+async function openCdpEndpoint(browser: ExternalAuthBrowser, profileDir: string) {
   const existing = await findEndpoint(browser, profileDir)
   if (existing) {
     writeExternalAuthLog('cdp-endpoint-existing', { browser, profileDir, endpoint: existing })
-    return existing
+    return { endpoint: existing, child: undefined }
   }
 
   const activePortPath = join(profileDir, 'DevToolsActivePort')
@@ -210,7 +234,8 @@ async function openCdpEndpoint(browser: ExternalAuthBrowser, profileDir: string)
     if (existsSync(activePortPath)) unlinkSync(activePortPath)
   } catch { /* 启动时会再次覆盖 */ }
 
-  if (!launchDedicatedBrowser(browser, profileDir, 'about:blank', true)) {
+  const child = await launchDedicatedBrowser(browser, profileDir, 'about:blank', true)
+  if (!child) {
     writeExternalAuthLog('cdp-launch-failed', { browser, profileDir })
     return null
   }
@@ -220,7 +245,7 @@ async function openCdpEndpoint(browser: ExternalAuthBrowser, profileDir: string)
     profileDir,
     endpoint: endpoint || undefined
   })
-  return endpoint
+  return endpoint ? { endpoint, child } : null
 }
 
 class CdpClient {
@@ -346,7 +371,7 @@ async function closeCdpBrowser(endpoint: string, context: Record<string, unknown
 function cookieMatchesHost(cookieDomain: string, hostname: string): boolean {
   const domain = cookieDomain.replace(/^\./, '').toLowerCase()
   const host = hostname.toLowerCase()
-  return host === domain || host.endsWith(`.${domain}`)
+  return host === domain || (cookieDomain.startsWith('.') && host.endsWith(`.${domain}`))
 }
 
 function toElectronCookie(cookie: CdpCookie): CookiesSetDetails {
@@ -355,7 +380,6 @@ function toElectronCookie(cookie: CdpCookie): CookiesSetDetails {
     url: `${cookie.secure ? 'https' : 'http'}://${host}${cookie.path || '/'}`,
     name: cookie.name,
     value: cookie.value,
-    domain: cookie.domain,
     path: cookie.path || '/',
     secure: cookie.secure,
     httpOnly: cookie.httpOnly,
@@ -367,6 +391,8 @@ function toElectronCookie(cookie: CdpCookie): CookiesSetDetails {
           ? 'lax'
           : 'unspecified'
   }
+  // Chromium 仅给域 Cookie 加前导点。主机 Cookie 由 URL 定位，指定 domain 会使 __Host- 被拒。
+  if (cookie.domain.startsWith('.')) details.domain = cookie.domain
   if (cookie.expires > 0) details.expirationDate = cookie.expires
   return details
 }
@@ -473,6 +499,20 @@ async function seedTargetCookies(client: CdpClient, targetSession: Session, seed
   await client.send('Network.setCookies', { cookies: params })
 }
 
+async function openLoginWindow(
+  browser: ExternalAuthBrowser,
+  profileDir: string,
+  url: string,
+  context: Record<string, unknown>
+): Promise<ExternalAuthResult> {
+  if (!await launchDedicatedBrowser(browser, profileDir, url, false)) {
+    writeExternalAuthLog('failed', { ...context, error: 'visible-browser-launch-failed' })
+    return { ok: false, error: `无法启动 ${browser === 'chrome' ? 'Chrome' : 'Edge'}，请检查浏览器是否已安装。` }
+  }
+  writeExternalAuthLog('pending', context)
+  return { ok: true, pending: true }
+}
+
 export async function startExternalBrowserAuth(
   browser: ExternalAuthBrowser,
   authUrl: string,
@@ -484,11 +524,15 @@ export async function startExternalBrowserAuth(
   const profileDir = getProfileDir(browser, containerId)
   const context = { operationId, phase: 'start', browser, profileDir }
   writeExternalAuthLog('start', { ...context, authUrl: describeAuthUrl(authUrl), originalSiteUrl: describeAuthUrl(originalSiteUrl) })
+  if (hasMacLoginBrowser(browser, profileDir)) {
+    writeExternalAuthLog('reuse-login-browser', context)
+    return openLoginWindow(browser, profileDir, authUrl, context)
+  }
   if (!await checkBrowserExit(profileDir, context)) {
     return { ok: false, error: '请先正常关闭该容器的外部登录窗口，等待浏览器退出后重试' }
   }
-  const endpoint = await openCdpEndpoint(browser, profileDir)
-  if (!endpoint) {
+  const cdp = await openCdpEndpoint(browser, profileDir)
+  if (!cdp) {
     writeExternalAuthLog('failed', { ...context, error: 'cdp-endpoint-unavailable' })
     return {
       ok: false,
@@ -496,6 +540,7 @@ export async function startExternalBrowserAuth(
     }
   }
 
+  const { endpoint } = cdp
   const target = await openAuthTarget(endpoint)
   writeExternalAuthLog('auth-target', { ...context, endpoint, targetId: target?.id, targetUrl: describeAuthUrl(target?.url) })
   if (!target?.webSocketDebuggerUrl) return { ok: false, error: '无法准备外部登录页面' }
@@ -515,13 +560,11 @@ export async function startExternalBrowserAuth(
     await closeCdpBrowser(endpoint, context)
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 500))
-  if (!launchDedicatedBrowser(browser, profileDir, authUrl, false)) {
-    writeExternalAuthLog('failed', { ...context, error: 'visible-browser-launch-failed' })
-    return { ok: false, error: `未找到${browser === 'chrome' ? ' Chrome' : ' Edge'}浏览器` }
+  if (!await waitForBrowserExit(cdp.child, 10_000)) {
+    writeExternalAuthLog('profile-still-busy', context)
+    return { ok: false, error: '登录配置仍在保存，请稍后重试。' }
   }
-  writeExternalAuthLog('pending', context)
-  return { ok: true, pending: true }
+  return openLoginWindow(browser, profileDir, authUrl, context)
 }
 
 export async function completeExternalBrowserAuth(
@@ -535,15 +578,20 @@ export async function completeExternalBrowserAuth(
   const profileDir = getProfileDir(browser, containerId)
   const context = { operationId, phase: 'complete', browser, profileDir }
   writeExternalAuthLog('start', { ...context, authUrl: describeAuthUrl(authUrl), originalSiteUrl: describeAuthUrl(originalSiteUrl) })
+  if (hasMacLoginBrowser(browser, profileDir)) {
+    writeExternalAuthLog('browser-still-open', context)
+    return { ok: false, error: '登录浏览器仍在运行，请在专用登录窗口按 ⌘Q 完全退出后再同步。' }
+  }
   if (!await checkBrowserExit(profileDir, context)) {
     return { ok: false, error: '请先正常关闭该容器的外部登录窗口，等待浏览器退出后重试' }
   }
-  const endpoint = await openCdpEndpoint(browser, profileDir)
-  if (!endpoint) {
+  const cdp = await openCdpEndpoint(browser, profileDir)
+  if (!cdp) {
     writeExternalAuthLog('failed', { ...context, error: 'cdp-endpoint-unavailable' })
     return { ok: false, error: '无法读取登录结果，请先关闭外部登录浏览器后重试。' }
   }
 
+  const { endpoint } = cdp
   const target = await openAuthTarget(endpoint)
   if (!target?.webSocketDebuggerUrl) {
     writeExternalAuthLog('failed', { ...context, error: 'auth-target-unavailable' })

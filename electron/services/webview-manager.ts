@@ -1,3 +1,4 @@
+import { isGoogleAuthUrl } from '../../shared/google-login'
 import { BrowserWindow, WebContentsView, webContents } from 'electron'
 import { openChromeContainer } from './chrome-container'
 import { ensureExtensionsLoadedForContainer, getExtensionsForContainer } from './extensions'
@@ -18,7 +19,7 @@ import {
   refreshProxyInfo as doRefreshProxyInfo,
   detectProxyInfo as doDetectProxyInfo
 } from './webview/proxy'
-import { setupEventForwarding } from './webview/events'
+import { allowGoogleLogin, setupEventForwarding } from './webview/events'
 import { disposeView, freezeView } from './webview/freeze'
 import { startSniffing, cleanupSessionSniffer } from './webview/sniffer'
 import {
@@ -350,21 +351,13 @@ class WebviewManager {
 
     view.setVisible(false)
 
-    const isGoogleAuth = (() => {
-      try {
-        const hostname = new URL(url).hostname.toLowerCase()
-        return hostname === 'accounts.google.com' || hostname === 'accounts.google.cn'
-      } catch {
-        return false
-      }
-    })()
     const entry: ViewEntry = {
       view,
       tabId,
       pageId,
       containerId,
       lastActiveAt: Date.now(),
-      lastNonAuthUrl: lastNonAuthUrl || (isGoogleAuth ? undefined : url)
+      lastNonAuthUrl: lastNonAuthUrl || (isGoogleAuthUrl(url) ? undefined : url)
     }
     this.views.set(tabId, entry)
     this.startFreezeTimer()
@@ -720,6 +713,7 @@ class WebviewManager {
   ): Promise<void> {
     const webContents = entry.view.webContents
     await this.runWhenExtensionsReady(entry, trigger, async () => {
+      if (this.mainWindow && !allowGoogleLogin(entry, this.mainWindow, url)) return
       console.info('[WebviewManager] loadURL started', {
         tabId: entry.tabId,
         trigger,
@@ -950,6 +944,20 @@ class WebviewManager {
       containerId: entry.containerId,
       lastNonAuthUrl: entry.lastNonAuthUrl
     }
+  }
+
+  getGoogleLogin(tabId: string) {
+    return this.views.get(tabId)?.googleLogin
+  }
+
+  clearGoogleLogin(tabId: string) {
+    const entry = this.views.get(tabId)
+    if (entry) entry.googleLogin = undefined
+  }
+
+  getGoogleLoginWindow(tabId: string): BrowserWindow | undefined {
+    const child = this.views.get(tabId)?.googleLoginWindow
+    return child && !child.isDestroyed() ? child : undefined
   }
 
   getWebContents(tabId: string) {

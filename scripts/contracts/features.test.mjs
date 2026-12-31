@@ -5,6 +5,28 @@ import * as pinia from 'pinia'
 import * as vue from 'vue'
 import { load } from './load.mjs'
 
+test('停用其他插件不关闭 Midjourney 正在使用的会话网关，最后一个插件卸载时只关闭一次', () => {
+  let stops = 0
+  const { createPluginContext } = load('electron/services/plugin-context.ts', {
+    './store': { getSessionApiSettings: () => ({ port: 19100, token: '' }) },
+    './session-service': { startSessionApiServer() {}, stopSessionApiServer() { stops++ } },
+  })
+  const chat = createPluginContext({ id: 'sessionbox.chatglm-api' })
+  const mj = createPluginContext({ id: 'sessionbox.midjourney-api' })
+  chat.context.sessionServer.start()
+  mj.context.sessionServer.start()
+  mj.context.sessionServer.start()
+  chat.context.sessionServer.stop()
+  chat.cleanupEvents()
+  assert.equal(stops, 0)
+  mj.cleanupEvents()
+  mj.cleanupEvents()
+  assert.equal(stops, 1)
+  chat.context.sessionServer.start()
+  chat.context.sessionServer.stop()
+  assert.equal(stops, 2)
+})
+
 test('重启保留系统下载历史，未完成任务标记中断并写回', () => {
   const saved = { tasks: [
     { gid: 'sys_1', status: 'complete', downloadSpeed: 0 },

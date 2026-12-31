@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, toRefs } from 'vue'
+import { useTabStore } from '@/stores/tab'
 import { ExternalLink, Loader2, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { useNotification } from '@/composables/useNotification'
@@ -8,8 +9,22 @@ import type { ExternalAuthBrowser } from '../../../preload'
 const props = defineProps<{ tabId: string }>()
 const emit = defineEmits<{ dismiss: [] }>()
 const notify = useNotification()
-const syncing = ref<ExternalAuthBrowser | null>(null)
-const pendingBrowser = ref<ExternalAuthBrowser | null>(null)
+const tabStore = useTabStore()
+const login = tabStore.googleLogins.get(props.tabId)!
+const { syncing, pendingBrowser } = toRefs(login)
+
+onMounted(async () => {
+  if (login.prompted) return
+  login.prompted = true
+  if (login.chromeHandoff) return start('chrome')
+  const choice = await window.api.tab.chooseGoogleLogin(props.tabId)
+  if (tabStore.googleLogins.get(props.tabId) !== login) return
+  if (choice === 'chrome') await start('chrome')
+  if (choice === 'cancel') {
+    if (tabStore.navStates.get(props.tabId)?.canGoBack) await tabStore.goBack(props.tabId)
+    else await tabStore.closeTab(props.tabId)
+  }
+})
 
 async function start(browser: ExternalAuthBrowser) {
   if (syncing.value) return
@@ -23,7 +38,7 @@ async function start(browser: ExternalAuthBrowser) {
     console.info('[ExternalAuth]', { event: 'renderer-result', operationId, ok: result.ok })
     if (result.ok && result.pending) {
       pendingBrowser.value = browser
-      notify.info('请在外部浏览器完成登录并关闭窗口，然后同步登录结果')
+      notify.info('完成登录后，请完全退出专用登录浏览器，再同步登录结果')
     } else if (result.ok) {
       notify.info(`已写入 ${result.cookieCount || 0} 条站点 Cookie，请在页面确认登录状态`)
       emit('dismiss')
@@ -47,7 +62,7 @@ async function start(browser: ExternalAuthBrowser) {
   <div
     class="flex h-9 items-center gap-2 border-b border-amber-500/30 bg-amber-50 px-3 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100"
   >
-    <span class="min-w-0 flex-1 truncate">{{ pendingBrowser ? '完成登录后，请正常关闭外部登录窗口再同步' : '使用隔离的外部浏览器完成 Google 登录' }}</span>
+    <span class="min-w-0 flex-1 truncate">{{ pendingBrowser ? '完成登录后，请完全退出专用登录浏览器再同步' : '使用隔离的外部浏览器完成 Google 登录' }}</span>
     <Button
       size="sm"
       variant="outline"
