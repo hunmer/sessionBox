@@ -18,6 +18,7 @@ export const DEFAULT_PROFILE_ID = 'default'
 export const PROFILE_DATA_DIR = join(DEFAULT_USER_DATA, 'profiles-data')
 
 const PROFILE_ARG_PREFIX = '--profile='
+const PROFILE_SELECTOR_ARG = '--profile-selector'
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 function readProfileArg(): string | null {
@@ -28,7 +29,7 @@ function readProfileArg(): string | null {
 }
 
 export const PROFILE_ID = readProfileArg() ?? DEFAULT_PROFILE_ID
-export const IS_PROFILE_SELECTOR = process.argv.includes('--profile-selector')
+export const IS_PROFILE_SELECTOR = process.argv.includes(PROFILE_SELECTOR_ARG)
 
 // 单实例锁以 userData 为作用域，重定向后各 profile 进程互不互斥；
 // 默认 profile 保持原目录不动，老用户数据原地可用。
@@ -37,7 +38,8 @@ if (PROFILE_ID !== DEFAULT_PROFILE_ID || IS_PROFILE_SELECTOR) {
   app.setPath('userData', join(PROFILE_DATA_DIR, scope))
 }
 
-/** 直启指定 profile 的完整命令行参数（dev 下需附带应用路径） */
-export function getProfileLaunchArgs(profileId: string): string[] {
-  return app.isPackaged ? [`--profile=${profileId}`] : [app.getAppPath(), `--profile=${profileId}`]
+/** 启动指定 profile，传 null 打开选择页。开发模式需附带应用路径。 */
+export function getProfileLaunchArgs(profileId: string | null): string[] {
+  const arg = profileId === null ? PROFILE_SELECTOR_ARG : `${PROFILE_ARG_PREFIX}${profileId}`
+  return app.isPackaged ? [arg] : [app.getAppPath(), arg]
 }

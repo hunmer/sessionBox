@@ -46,8 +46,8 @@ export function createTabApi() {
       ipcRenderer.invoke('tab:attach-webview', tabId, webContentsId),
     listRequestedWebviews: (): Promise<Array<{ tabId: string; partition: string; userAgent: string }>> =>
       ipcRenderer.invoke('tab:list-requested-webviews'),
-    capture: (tabIds: string[]): Promise<Record<string, string | null>> =>
-      ipcRenderer.invoke('tab:capture', tabIds),
+    capture: (tabIds: string[], workspacePreview = false): Promise<Record<string, string | null>> =>
+      ipcRenderer.invoke('tab:capture', tabIds, workspacePreview),
     updateBounds: (rect: { x: number; y: number; width: number; height: number }): void =>
       ipcRenderer.send('tab:update-bounds', rect),
     setOverlayVisible: (visible: boolean): void =>

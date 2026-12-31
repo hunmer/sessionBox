@@ -994,11 +994,18 @@ export const useTabStore = defineStore('tab', () => {
   const init = () => initAction(ctx)
 
   // -- Watchers --
-  watch(activeTabId, (id) => { if (id) localStorage.setItem(ACTIVE_TAB_KEY, id) })
+  const workspaces = useWorkspaceStore()
+  watch(activeTabId, id => {
+    if (!id) return
+    localStorage.setItem(ACTIVE_TAB_KEY, id)
+    workspaces.lastTabIds.set(workspaces.activeWorkspaceId, id)
+  })
   watch(() => useWorkspaceStore().activeWorkspaceId, () => {
     if (tabs.value.length === 0) return
     if (workspaceTabs.value.some((t) => t.id === activeTabId.value)) return
-    const first = workspaceTabs.value.find(t => !t.opensInChrome)
+    const lastId = workspaces.lastTabIds.get(workspaces.activeWorkspaceId)
+    const first = workspaceTabs.value.find(t => t.id === lastId && !t.opensInChrome)
+      ?? workspaceTabs.value.find(t => !t.opensInChrome)
     if (first) {
       switchTab_(first.id)
     } else {

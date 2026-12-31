@@ -15,6 +15,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const workspaces = ref<Workspace[]>([])
   const activeWorkspaceId = ref<string>(DEFAULT_WORKSPACE_ID)
   const workspaceHistory = ref<string[]>([])
+  const lastTabIds = ref(new Map<string, string>())
 
   // 视图模式
   const viewMode = ref<WorkspaceViewMode>(
@@ -53,7 +54,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   async function deleteWorkspace(id: string) {
     await api.workspace.delete(id)
-    workspaces.value = workspaces.value.filter((w) => w.id !== id)
+    removeWorkspaces([id])
+  }
+
+  function removeWorkspaces(ids: string[]) {
+    const removed = new Set(ids)
+    removeFromHistory(removed)
+    for (const id of removed) lastTabIds.value.delete(id)
+    workspaces.value = workspaces.value.filter(w => !removed.has(w.id))
   }
 
   async function reorderWorkspaces(workspaceIds: string[]) {
@@ -79,19 +87,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   /** 关闭工作区，回到上一个 */
   function close(id: string) {
     if (isDefaultWorkspace(id)) return
-    // 从历史栈中找到最近一个非当前 id 的工作区
-    const history = [...workspaceHistory.value]
-    // 如果关闭的是当前激活的，弹出历史栈
-    if (activeWorkspaceId.value === id) {
-      let prev = history.pop()
-      // 跳过自身
-      while (prev === id && history.length > 0) {
-        prev = history.pop()
-      }
-      activeWorkspaceId.value = prev || DEFAULT_WORKSPACE_ID
+    removeFromHistory(new Set([id]))
+  }
+
+  function removeFromHistory(ids: Set<string>) {
+    const history = workspaceHistory.value.filter(id => !ids.has(id))
+    if (ids.has(activeWorkspaceId.value)) {
+      activeWorkspaceId.value = history.pop() || DEFAULT_WORKSPACE_ID
     }
-    // 从历史栈中移除该 id
-    workspaceHistory.value = history.filter((h) => h !== id)
+    workspaceHistory.value = history
   }
 
   function setViewMode(mode: WorkspaceViewMode) {
@@ -112,6 +116,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     workspaces,
     activeWorkspaceId,
     workspaceHistory,
+    lastTabIds,
     viewMode,
     sortedWorkspaces,
     activeWorkspace,
@@ -120,6 +125,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     createWorkspace,
     updateWorkspace,
     deleteWorkspace,
+    removeWorkspaces,
     reorderWorkspaces,
     activate,
     close,

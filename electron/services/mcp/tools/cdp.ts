@@ -1,23 +1,15 @@
+import { agentSpaces } from '../spaces'
 import { z } from 'zod'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ToolContext } from '../types'
-
-/** 跟踪已 attach debugger 的 tab */
-const attachedTabs = new Set<string>()
-
-/** 当 tab 被销毁时清理 debugger 状态 */
-export function cleanupDetachedTab(tabId: string): void {
-  attachedTabs.delete(tabId)
-}
 
 /** 确保 debugger 已 attach 到目标 tab 的 WebContents */
 function ensureDebuggerAttached(ctx: ToolContext, tabId: string): any {
   const wc = ctx.webviewManager.getWebContents(tabId)
   if (!wc) throw new Error(`No WebContents for tab ${tabId}`)
 
-  if (!attachedTabs.has(tabId)) {
+  if (!wc.debugger.isAttached()) {
     wc.debugger.attach('1.3')
-    attachedTabs.add(tabId)
 
     // 启用常用域
     try { wc.debugger.sendCommand('Runtime.enable') } catch {}
@@ -31,14 +23,14 @@ function ensureDebuggerAttached(ctx: ToolContext, tabId: string): any {
 /** 成功响应 */
 function ok(data: Record<string, unknown>) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...data }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...data }) }]
   }
 }
 
 /** 错误响应 */
 function err(message: string) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ success: false, error: message }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ success: false, error: message }) }]
   }
 }
 
@@ -53,6 +45,7 @@ export function registerCdpTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId, code }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         const wc = ctx.webviewManager.getWebContents(tabId)
         if (!wc) return err(`No WebContents for tab ${tabId}`)
 
@@ -83,6 +76,7 @@ export function registerCdpTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId, method, params }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         const wc = ensureDebuggerAttached(ctx, tabId)
         const result = await wc.debugger.sendCommand(method, params ?? {})
         return ok({ tabId, method, result })
@@ -101,6 +95,7 @@ export function registerCdpTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         const dataUrl = await ctx.webviewManager.captureTab(tabId)
         if (!dataUrl) return err(`Failed to capture tab ${tabId} (tab may be frozen or not loaded)`)
 

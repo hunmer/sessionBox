@@ -1,4 +1,5 @@
-import type { BrowserWindow, WebContents, WebContentsView } from 'electron'
+import type { BrowserWindow, NativeImage, WebContents, WebContentsView } from 'electron'
+import { setAgentGlow } from './agent-glow'
 
 export interface TabViewBounds {
   x: number
@@ -10,27 +11,85 @@ export interface TabViewBounds {
 /** 两种标签页宿主共用的最小生命周期契约。 */
 export abstract class BaseTabView {
   private visible?: boolean
+  private agentControlled = false
   private bounds?: TabViewBounds
+  private endPreview?: () => void
+  private preview?: Promise<NativeImage | null>
 
   constructor(
     public readonly tabId: string,
     public readonly webContents: WebContents
   ) {}
 
+  isVisible(): boolean {
+    return this.visible === true
+  }
+
   setVisible(visible: boolean): void {
     if (this.visible === visible) return
+    this.restoreLayout()
     this.applyVisible(visible)
     this.visible = visible
+    if (this.agentControlled) void setAgentGlow(this.webContents, visible)
+  }
+
+  setAgentControlled(active: boolean): void {
+    if (active === this.agentControlled) return
+    this.agentControlled = active
+    if (this.visible) void setAgentGlow(this.webContents, active)
+  }
+
+  restoreAgentGlow(): void {
+    if (this.visible && this.agentControlled) void setAgentGlow(this.webContents, true)
   }
 
   setBounds(bounds: TabViewBounds): void {
     const prev = this.bounds
     if (prev && prev.x === bounds.x && prev.y === bounds.y
       && prev.width === bounds.width && prev.height === bounds.height) return
+    this.restoreLayout()
     this.applyBounds(bounds)
     this.bounds = { ...bounds }
   }
 
+  capturePreview(): Promise<NativeImage | null> {
+    // MCP 截图和工作区卡片可共用同一帧，不缓存已完成的结果。
+    return this.preview ??= this.captureFrame().finally(() => { this.preview = undefined })
+  }
+
+  // 不改变当前标签、焦点或冻结计时。切换标签时，真实布局始终优先。
+  private async captureFrame(): Promise<NativeImage | null> {
+    let restore: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      if (!this.visible) {
+        const bounds = this.bounds?.width && this.bounds.height
+          ? this.bounds : { x: 0, y: 0, width: 960, height: 600 }
+        restore = this.endPreview = this.preparePreview(bounds)
+        // 等宿主应用布局并提交第一帧，避免截到旧画面。
+        await new Promise(resolve => setTimeout(resolve, 80))
+        if (this.webContents.isDestroyed() || restore !== this.endPreview) return null
+      }
+      return await Promise.race([
+        this.webContents.capturePage(undefined, { stayHidden: true }),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 800) })
+      ])
+    } finally {
+      clearTimeout(timer)
+      if (restore && restore === this.endPreview) this.restoreLayout()
+    }
+  }
+
+  private restoreLayout(): void {
+    const end = this.endPreview
+    if (!end) return
+    this.endPreview = undefined
+    if (this.webContents.isDestroyed()) return
+    end()
+    this.applyBounds(this.bounds ?? { x: 0, y: 0, width: 0, height: 0 })
+  }
+
+  protected abstract preparePreview(bounds: TabViewBounds): () => void
   protected abstract applyVisible(visible: boolean): void
   protected abstract applyBounds(bounds: TabViewBounds): void
   abstract destroy(): void
@@ -44,6 +103,17 @@ export class BrowserContentTabView extends BaseTabView {
   ) {
     super(tabId, view.webContents)
     mainWindow.contentView.addChildView(view)
+  }
+
+  protected preparePreview({ width, height }: TabViewBounds): () => void {
+    // 完全移出窗口会被 Chromium 剔除。保留 1px 相交区域，并用圆角裁掉它。
+    this.view.setBounds({ x: 1 - width, y: 1 - height, width, height })
+    this.view.setBorderRadius(12)
+    this.view.setVisible(true)
+    return () => {
+      this.view.setVisible(false)
+      this.view.setBorderRadius(0)
+    }
   }
 
   protected applyVisible(visible: boolean): void {
@@ -71,6 +141,12 @@ export class WebviewTabView extends BaseTabView {
     private readonly mainWindow: BrowserWindow
   ) {
     super(tabId, webContents)
+  }
+
+  protected preparePreview(bounds: TabViewBounds): () => void {
+    this.applyBounds({ ...bounds, x: 0, y: 0 })
+    this.send('on:tab-webview:set-visible', { tabId: this.tabId, visible: false, preview: true })
+    return () => this.applyVisible(false)
   }
 
   protected applyVisible(visible: boolean): void {

@@ -357,8 +357,8 @@ export function registerTabIpcHandlers(): void {
   })
 
   // 批量截取标签页缩略图
-  ipcMain.handle('tab:capture', async (_e, tabIds: string[]) => {
-    const results = await webviewManager.captureTabs(tabIds)
+  ipcMain.handle('tab:capture', async (_e, tabIds: string[], workspacePreview?: boolean) => {
+    const results = await webviewManager.captureTabs(tabIds, workspacePreview === true)
     const obj: Record<string, string | null> = {}
     for (const [id, dataUrl] of results) {
       obj[id] = dataUrl

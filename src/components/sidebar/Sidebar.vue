@@ -191,6 +191,7 @@ const workspaceSwitcherItems = computed(() => {
     plan: '',
     color: w.color,
     icon: w.icon,
+    source: w.source,
   }))
 })
 </script>

@@ -58,6 +58,8 @@ function createHarness({
   mocks['../plugin-event-bus'] = mocks['./plugin-event-bus']
   mocks['./webview/freeze'] = load('../services/webview/freeze.ts')
   mocks['./webview/sniffer'] = load('../services/webview/sniffer.ts')
+  const glow = []
+  mocks['./agent-glow'] = { setAgentGlow: async (wc, active) => glow.push([wc, active]) }
   const views = load('../services/webview/tab-view.ts')
   mocks['./webview/tab-view'] = views
   mocks['../services/webview/events'] = mocks['./webview/events'] = load('../services/webview/events.ts')
@@ -91,8 +93,33 @@ function createHarness({
     )
     return url => handler({ url, disposition: 'new-window', frameName: '123' })
   }
-  return { manager, data, messages, addView, views, attachWindowHandler, launches, handlers, store, reads: () => reads, restore: handlers['tab:restore-all'] }
+  return { manager, data, messages, addView, views, glow, attachWindowHandler, launches, handlers, store, reads: () => reads, restore: handlers['tab:restore-all'] }
 }
+
+test('流光只跟随可见的 Agent 页面，导航后恢复，接管、隐藏与停止时移除', () => {
+  const { manager, attachWindowHandler, glow } = createHarness()
+  const listeners = {}
+  attachWindowHandler('agent', 'https://example.test/', listeners)
+  attachWindowHandler('other', 'https://other.test/')
+  const wc = manager.getWebContents('agent')
+  const show = tabId => manager.updateMultiBounds([{ tabId, rect: { x: 0, y: 0, width: 640, height: 480 } }])
+  manager.setAgentActive('agent', true)
+  show('other')
+  assert.deepEqual(glow, [])
+  show('agent')
+  show('agent')
+  assert.deepEqual(glow, [[wc, true]])
+  listeners['dom-ready']()
+  manager.setAgentActive('agent', false)
+  listeners['dom-ready']()
+  manager.setAgentActive('agent', true)
+  show('other')
+  listeners['dom-ready']()
+  show('agent')
+  manager.setAgentActive('agent', false)
+  assert.deepEqual(glow.map(([, on]) => on), [true, true, false, true, false, true, false])
+  assert.ok(glow.every(([target]) => target === wc))
+})
 
 test('Chrome 容器只在显式打开时启动，恢复和分屏布局不会创建内置视图', () => {
   const { data, handlers, store, launches, manager, restore } = createHarness()
@@ -517,6 +544,84 @@ test('原生视图在分屏遮挡、恢复、切换时保留正确的可见性',
   assert.deepEqual(calls, [['a', false], ['a', 0], ['c', 400], ['c', true], ['b', false], ['b', 0]])
 })
 
+test('工作区预览只绘制已加载页，合并重复请求，截完恢复隐藏，不激活后台标签', async () => {
+  const { manager, handlers, addView, messages } = createHarness()
+  let captures = 0
+  addView('agent', {
+    capturePage: async () => {
+      captures++
+      return {
+        isEmpty: () => false, getSize: () => ({ width: 1920, height: 1080 }),
+        resize: ({ width }) => ({ toJPEG: () => globalThis.Buffer.from(String(width)) })
+      }
+    }
+  })
+  manager.setAgentActive('agent', true)
+  manager.pendingViews.set('pending', { url: 'https://example.test' })
+  manager.frozenTabUrls.set('frozen', { url: 'https://example.test' })
+  messages.length = 0
+  const [result, image] = await Promise.all([
+    handlers['tab:capture'](null, ['agent', 'agent', 'pending', 'frozen']),
+    manager.capturePreview('agent')
+  ])
+  assert.equal(captures, 1)
+  assert.ok(image)
+  assert.match(result.agent, /^data:image\/jpeg;base64,/)
+  assert.equal(result.pending, null)
+  assert.equal(result.frozen, null)
+  assert.ok(manager.pendingViews.has('pending') && manager.frozenTabUrls.has('frozen'))
+  assert.equal(manager.activeTabId, null)
+  assert.equal(manager.views.get('agent').lastActiveAt, 0)
+  const changes = messages.filter(([channel]) => channel === 'on:tab-webview:set-visible')
+  assert.equal(changes[0][1].preview, true)
+  assert.equal(changes.at(-1)[1].visible, false)
+  assert.ok(!changes.at(-1)[1].preview)
+})
+
+test('仅工作区预览后台加载待恢复的网页，不触发外部 Chrome、冻结或其它标签', async () => {
+  const { manager, handlers } = createHarness()
+  const started = []
+  manager.createView = id => started.push(id)
+  for (const id of ['bg', 'other', 'chrome']) {
+    manager.registerPendingView(id, '', '', 'https://example.test', undefined, id === 'chrome')
+  }
+  manager.frozenTabUrls.set('frozen', { url: 'https://example.test' })
+  const ids = ['bg', 'chrome', 'frozen']
+  await handlers['tab:capture'](null, ids)
+  assert.deepEqual(started, [])
+  const result = await handlers['tab:capture'](null, ids, true)
+  assert.deepEqual(started, ['bg'])
+  assert.deepEqual(result, { bg: null, chrome: null, frozen: null })
+  assert.ok(manager.frozenTabUrls.has('frozen'))
+  assert.ok(manager.pendingViews.has('chrome') && manager.pendingViews.has('other'))
+  assert.equal(manager.activeTabId, null)
+})
+
+test('后台原生预览结束或失败后还原布局，期间切换标签不会被旧预览遮挡', async () => {
+  const { manager, views } = createHarness()
+  manager.tabImplementation = 'browsercontent'
+  const calls = []
+  const view = new views.BrowserContentTabView('bg', {
+    webContents: { isDestroyed: () => false, capturePage: async () => { throw Error('no frame') } },
+    setBorderRadius: radius => calls.push(radius),
+    setVisible: visible => calls.push(visible),
+    setBounds: bounds => calls.push(bounds)
+  }, { contentView: { addChildView() {} } })
+  const hidden = { x: 0, y: 0, width: 1280, height: 800 }
+  view.setBounds(hidden)
+  view.setVisible(false)
+  manager.views.set('bg', { view, tabId: 'bg' })
+  calls.length = 0
+  assert.equal((await manager.captureTabs(['bg'])).get('bg'), null)
+  assert.deepEqual(calls, [{ ...hidden, x: -1279, y: -799 }, 12, true, false, 0, hidden])
+  const pending = manager.captureTabs(['bg'])
+  const rect = { x: 30, y: 40, width: 640, height: 400 }
+  manager.updateMultiBounds([{ tabId: 'bg', rect }])
+  await pending
+  assert.deepEqual(calls.slice(-2), [rect, true])
+  assert.ok(view.isVisible())
+})
+
 test('分屏、音频、捕获、加载与调试中的网页不冻结，离开分屏后重新计时', () => {
   const { manager, addView } = createHarness()
   for (const id of ['a', 'b', 'idle']) addView(id)
@@ -613,4 +718,36 @@ test('扩展移除失败时关闭、冻结仍会销毁网页', () => {
     assert.deepEqual(messages.filter(([channel]) => channel === 'on:tab-webview:destroy')
       .map(([, { tabId }]) => tabId), ['closed', 'frozen'])
   } finally { manager.setFreezeMinutes(0) }
+})
+
+test('后台 Agent 标签保持可操作的视口，释放后恢复普通隐藏布局', () => {
+  const { manager, messages, addView } = createHarness()
+  addView('a')
+  addView('b')
+  const rect = { x: 1, y: 2, width: 640, height: 480 }
+  manager.setAgentActive('a', true)
+  manager.updateMultiBounds([{ tabId: 'a', rect }])
+  manager.updateMultiBounds([{ tabId: 'b', rect }])
+  const bounds = () => messages.filter(([event, data]) => event === 'on:tab-webview:set-bounds' && data.tabId === 'a').at(-1)[1].bounds
+  assert.ok(bounds().width > 0 && bounds().height > 0)
+  manager.setAgentActive('a', false)
+  assert.equal(bounds().width, 0)
+})
+
+test('后台工作区点击不会改动前台焦点，弹出的网页链接留在任务标签', () => {
+  const { manager, attachWindowHandler, messages } = createHarness()
+  const listeners = {}
+  const open = attachWindowHandler('bg', 'https://example.test/', listeners)
+  const links = []
+  manager.navigate = (id, url) => links.push([id, url])
+  manager.setAgentActive('bg', true)
+  messages.length = 0
+  listeners['input-event']({}, { type: 'mouseDown' })
+  listeners.focus()
+  open('https://example.test/article')
+  assert.deepEqual(messages, [])
+  assert.deepEqual(links, [['bg', 'https://example.test/article']])
+  manager.setViewVisible('bg', true)
+  listeners.focus()
+  assert.deepEqual(messages.at(-1), ['on:tab:focused', 'bg'])
 })

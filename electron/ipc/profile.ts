@@ -42,7 +42,7 @@ export function registerProfileIpcHandlers(getMainWindow: () => BrowserWindow | 
   })
 
   ipcMain.handle('profile:open-selector', () => {
-    spawnApp(['--profile-selector'])
+    spawnApp(getProfileLaunchArgs(null))
     return true
   })
 

@@ -23,6 +23,7 @@ import InternalPageHost from '@/components/common/InternalPageHost.vue'
 import WindowResizeHandles from '@/components/common/WindowResizeHandles.vue'
 import SplitView from '@/components/tabs/SplitView.vue'
 import WebviewHost from '@/components/tabs/WebviewHost.vue'
+import AgentSpaceBar from '@/components/tabs/AgentSpaceBar.vue'
 import SiteDataPopover from '@/components/toolbar/SiteDataPopover.vue'
 import TabOverviewDialog from '@/components/tabs/TabOverviewDialog.vue'
 import NewTabDialog from '@/components/tabs/NewTabDialog.vue'
@@ -994,6 +995,10 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                   </div>
                 </Transition>
               </div>
+              <AgentSpaceBar
+                v-if="mcpStore.spaces.length"
+                @overview="tabOverviewOpen = true"
+              />
             </template>
 
             <!-- 加载态 -->
@@ -1100,6 +1105,10 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
               />
             </div>
           </div>
+          <AgentSpaceBar
+            v-if="mcpStore.spaces.length"
+            @overview="tabOverviewOpen = true"
+          />
         </template>
 
         <div

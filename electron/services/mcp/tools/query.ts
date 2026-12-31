@@ -1,11 +1,11 @@
 import { z } from 'zod'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ToolContext } from '../types'
 
 /** 统一文本返回格式 */
 function text(data: unknown) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify(data) }]
   }
 }
 
@@ -55,28 +55,16 @@ export function registerQueryTools(server: McpServer, ctx: ToolContext): number 
     'list_tabs',
     'List all tabs with runtime info (active state, frozen state, current URL)',
     async () => {
-      console.log('[MCP list_tabs] called')
-
       const tabs = ctx.store.listTabs()
-      console.log('[MCP list_tabs] store.listTabs() count:', tabs.length)
-      if (tabs.length > 0) {
-        console.log('[MCP list_tabs] first tab:', JSON.stringify(tabs[0]))
-      }
-
       const activeTabId = ctx.webviewManager.getActiveTabId()
-      console.log('[MCP list_tabs] activeTabId:', activeTabId)
-
-      // 检查 webviewManager 中实际管理的视图
-      const managedViewCount = ctx.webviewManager.getManagedViewCount?.() ?? 'N/A'
-      console.log('[MCP list_tabs] webviewManager managed views:', managedViewCount)
-
+      const pages = new Map(ctx.store.listPages().map(p => [p.id, p]))
+      const groups = new Map(ctx.store.listGroups().map(g => [g.id, g]))
+      const workspaces = new Map(ctx.store.listWorkspaces().map(w => [w.id, w]))
       const result = tabs.map((tab) => {
         const viewInfo = ctx.webviewManager.getViewInfo(tab.id)
-        const page = tab.pageId ? ctx.store.getPageById(tab.pageId) : undefined
-        const group = page?.groupId ? ctx.store.getGroupById(page.groupId) : undefined
-        const workspace = group?.workspaceId
-          ? ctx.store.listWorkspaces().find((w) => w.id === group.workspaceId)
-          : undefined
+        const page = pages.get(tab.pageId)
+        const group = page && groups.get(page.groupId)
+        const workspace = workspaces.get(tab.workspaceId ?? group?.workspaceId ?? '')
 
         return {
           tabId: tab.id,
@@ -85,7 +73,7 @@ export function registerQueryTools(server: McpServer, ctx: ToolContext): number 
           url: viewInfo?.url ?? tab.url,
           isActive: tab.id === activeTabId,
           isFrozen: ctx.webviewManager.isFrozen(tab.id),
-          containerId: viewInfo?.containerId ?? page?.containerId,
+          containerId: viewInfo?.containerId ?? tab.standaloneContainerId ?? page?.containerId,
           groupName: group?.name,
           workspaceName: workspace?.title,
           pinned: tab.pinned,
@@ -93,7 +81,6 @@ export function registerQueryTools(server: McpServer, ctx: ToolContext): number 
         }
       })
 
-      console.log('[MCP list_tabs] returning', result.length, 'tabs')
       return text(result)
     }
   )
@@ -135,12 +122,9 @@ export function registerQueryTools(server: McpServer, ctx: ToolContext): number 
       // 通过 pageId 查询关联数据
       const page = tab.pageId ? ctx.store.getPageById(tab.pageId) : undefined
       const group = page?.groupId ? ctx.store.getGroupById(page.groupId) : undefined
-      const workspace = group?.workspaceId
-        ? ctx.store.listWorkspaces().find((w) => w.id === group.workspaceId)
-        : undefined
-      const container = page?.containerId
-        ? ctx.store.getContainerById(page.containerId)
-        : undefined
+      const workspace = ctx.store.listWorkspaces().find(w => w.id === (tab.workspaceId ?? group?.workspaceId))
+      const containerId = tab.standaloneContainerId ?? page?.containerId
+      const container = containerId ? ctx.store.getContainerById(containerId) : undefined
 
       // 查询代理：页面级 > 容器级 > 分组级
       const proxyId = page?.proxyId ?? container?.proxyId ?? group?.proxyId

@@ -1,19 +1,19 @@
 import { BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ToolContext } from '../types'
 
 /** 成功响应 */
 function ok(data: Record<string, unknown>) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...data }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...data }) }]
   }
 }
 
 /** 错误响应 */
 function err(message: string) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ success: false, error: message }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ success: false, error: message }) }]
   }
 }
 

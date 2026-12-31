@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { Server, Copy } from 'lucide-vue-next'
 import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
@@ -27,16 +27,20 @@ async function toggleEnabled(checked: boolean) {
   }
 }
 
-function copyConfig() {
-  const config = JSON.stringify({
-    mcpServers: {
-      sessionbox: {
-        url: mcpStore.sseUrl
-      }
-    }
-  }, null, 2)
-  navigator.clipboard.writeText(config)
-  toast.success('配置已复制到剪贴板')
+const connections = computed(() => [
+  {
+    name: 'Codex CLI',
+    config: `codex mcp add sessionbox --url ${mcpStore.browserUrl}`
+  },
+  {
+    name: '其他客户端 · Streamable HTTP',
+    config: JSON.stringify({ mcpServers: { sessionbox: { url: mcpStore.browserUrl } } }, null, 2)
+  }
+])
+
+async function copyConfig(config: string) {
+  await navigator.clipboard.writeText(config)
+  toast.success('已复制到剪贴板')
 }
 </script>
 
@@ -77,35 +81,38 @@ function copyConfig() {
         v-if="mcpStore.running"
         class="text-muted-foreground"
       >
-        已注册工具：{{ mcpStore.toolCount }} 个 | 端口：{{ mcpStore.port }}
+        工作区工具：{{ mcpStore.toolCount }} 个 | 端口：{{ mcpStore.port }}
       </div>
     </div>
 
-    <div class="space-y-3">
+    <div class="space-y-4">
       <p class="text-sm text-muted-foreground">
-        在 MCP 客户端（如 Claude Desktop、Cursor）中配置以下内容以连接 SessionBox：
+        Agent 可以并行打开工作区、读取可见内容并操作网页。在窗口底部切换任务、接管或交还控制权。停止任务会保留页面。
       </p>
-
-      <div class="relative">
-        <pre class="bg-muted rounded-lg p-4 text-xs overflow-x-auto"><code>{
-  "mcpServers": {
-    "sessionbox": {
-      "url": "{{ mcpStore.sseUrl }}"
-    }
-  }
-}</code></pre>
-        <Button
-          variant="ghost"
-          size="icon"
-          class="absolute top-2 right-2"
-          @click="copyConfig"
-        >
-          <Copy class="w-4 h-4" />
-        </Button>
+      <div
+        v-for="item in connections"
+        :key="item.name"
+        class="space-y-1.5"
+      >
+        <div class="flex items-center justify-between">
+          <h4 class="text-sm font-medium">
+            {{ item.name }}
+          </h4>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-7 text-xs"
+            @click="copyConfig(item.config)"
+          >
+            <Copy class="size-3.5" />复制
+          </Button>
+        </div>
+        <pre class="bg-muted rounded-lg p-3 text-xs whitespace-pre-wrap break-all"><code>{{ item.config }}</code></pre>
       </div>
-
-      <p class="text-xs text-muted-foreground">
-        连接后，AI 可以查询工作区/标签/书签、创建标签页、执行 JS、发送 CDP 指令等操作。
+      <p class="text-xs leading-relaxed text-muted-foreground">
+        仅在信任本机客户端时开启。未指定容器时共享默认会话。兼容入口
+        <code>{{ mcpStore.sseUrl }}</code>
+        同时开放，可访问原有标签、书签和调试工具。
       </p>
     </div>
   </div>

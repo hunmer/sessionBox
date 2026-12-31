@@ -58,7 +58,6 @@ async function handleSave(data: { title: string; color: string; icon: string }) 
 
 async function handleDelete(ws: Workspace) {
   if (workspaceStore.isDefaultWorkspace(ws.id)) return
-  workspaceStore.close(ws.id)
   await workspaceStore.deleteWorkspace(ws.id)
 }
 </script>

@@ -30,6 +30,8 @@ export interface ViewEntry {
   pageId: string
   containerId: string
   lastActiveAt: number
+  agentPopup?: (url: string) => void
+  initialNavigation?: Promise<void>
   googleLoginWindow?: BrowserWindow
   googleLogin?: { mode: 'chrome' | 'internal' | 'cancelled'; url: string; source: string }
   lastNonAuthUrl?: string

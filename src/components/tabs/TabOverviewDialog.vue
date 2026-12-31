@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted, type ObjectDirective } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useTabPreviews } from '@/composables/useTabPreviews'
 import { Search, Snowflake, Globe, Bookmark, History, Download, Layers, X } from 'lucide-vue-next'
 import { Dialog, DialogScrollContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useContainerStore } from '@/stores/container'
 import { usePageStore } from '@/stores/page'
 import { useTabStore } from '@/stores/tab'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { useMcpStore } from '@/stores/mcp'
 import { getDomain, getFaviconUrl } from '@/lib/utils'
 import type { Tab } from '@/types'
 
@@ -21,11 +23,11 @@ const containerStore = useContainerStore()
 const pageStore = usePageStore()
 const tabStore = useTabStore()
 const workspaceStore = useWorkspaceStore()
-
-const api = window.api
+const mcp = useMcpStore()
+const spacesByTab = computed(() => new Map(mcp.spaces.map(s => [s.tabId, s])))
 
 const selectedWorkspaceId = ref<string>('__all__')
-const screenshots = ref<Map<string, string | null>>(new Map())
+const { screenshots, vPreview } = useTabPreviews(() => props.open)
 const searchQuery = ref('')
 const gridRef = ref<HTMLElement | null>(null)
 const focusedIndex = ref(-1)
@@ -40,9 +42,8 @@ const workspaceList = computed(() => {
   ]
 })
 
-/** 根据工作区 ID 获取该工作区下的标签数量 */
-function getTabCountForWorkspace(wsId: string): number {
-  if (wsId === '__all__') return tabStore.sortedTabs.length
+function tabsForWorkspace(wsId: string): Tab[] {
+  if (wsId === '__all__') return tabStore.sortedTabs
   const pageIds = new Set(
     pageStore.pages
       .filter((p) => {
@@ -51,25 +52,12 @@ function getTabCountForWorkspace(wsId: string): number {
       })
       .map((p) => p.id)
   )
-  return tabStore.sortedTabs.filter((t) => pageIds.has(t.pageId) || !t.pageId).length
+  return tabStore.sortedTabs.filter(t => t.pageId ? pageIds.has(t.pageId) : !t.workspaceId || t.workspaceId === wsId)
 }
 
 /** 根据选择的工作区过滤标签 */
 const displayTabs = computed(() => {
-  let tabs = tabStore.sortedTabs
-
-  if (selectedWorkspaceId.value !== '__all__') {
-    const wsId = selectedWorkspaceId.value
-    const pageIds = new Set(
-      pageStore.pages
-        .filter((p) => {
-          const group = containerStore.getGroup(p.groupId)
-          return (group?.workspaceId || '__default__') === wsId
-        })
-        .map((p) => p.id)
-    )
-    tabs = tabs.filter((t) => pageIds.has(t.pageId) || !t.pageId)
-  }
+  let tabs = tabsForWorkspace(selectedWorkspaceId.value)
 
   if (searchQuery.value.trim()) {
     const q = searchQuery.value.toLowerCase()
@@ -80,92 +68,6 @@ const displayTabs = computed(() => {
 
   return tabs
 })
-
-// ====== 截图逻辑 ======
-
-const visible = new Set<string>()
-const pending = new Set<string>()
-let refreshTimer: ReturnType<typeof setInterval> | null = null
-let capturing = false
-let generation = 0
-
-function forgetPreview(id: string) {
-  visible.delete(id)
-  pending.delete(id)
-  screenshots.value.delete(id)
-}
-
-// 主进程每批并发 4 个。每批之间重新检查，滚出视口或关闭时不再提交后续任务。
-async function captureVisible() {
-  if (capturing || !refreshTimer) return
-  capturing = true
-  try {
-    while (pending.size && refreshTimer) {
-      const ids = Array.from(pending).slice(0, 4)
-      for (const id of ids) pending.delete(id)
-      const current = generation
-      const results = await api.tab.capture(ids)
-      if (current !== generation) continue
-      for (const id of ids) {
-        if (visible.has(id)) screenshots.value.set(id, results[id] ?? null)
-      }
-    }
-  } finally {
-    capturing = false
-  }
-}
-
-function refreshVisible() {
-  if (capturing) return
-  for (const id of visible) {
-    if (!tabStore.frozenTabIds.has(id)) pending.add(id)
-  }
-  void captureVisible()
-}
-
-const observer = new window.IntersectionObserver(entries => {
-  for (const { target, isIntersecting } of entries) {
-    const id = (target as HTMLElement).dataset.previewId
-    if (!id) continue
-    if (!isIntersecting || tabStore.frozenTabIds.has(id)) {
-      forgetPreview(id)
-    } else {
-      visible.add(id)
-      if (refreshTimer) pending.add(id)
-    }
-  }
-  void captureVisible()
-})
-
-function observeCard(el: HTMLElement, id: string) {
-  observer.unobserve(el)
-  if (el.dataset.previewId) forgetPreview(el.dataset.previewId)
-  el.dataset.previewId = id
-  if (id) observer.observe(el)
-}
-
-const vPreview: ObjectDirective<HTMLElement, string> = {
-  mounted: (el, { value }) => observeCard(el, value),
-  updated(el, { value, oldValue }) {
-    if (value !== oldValue) observeCard(el, value)
-  },
-  beforeUnmount: el => observeCard(el, '')
-}
-
-function stopAutoRefresh() {
-  generation++
-  if (refreshTimer) clearInterval(refreshTimer)
-  refreshTimer = null
-  pending.clear()
-  screenshots.value.clear()
-}
-
-function syncVisibility() {
-  stopAutoRefresh()
-  if (!props.open || document.hidden) return
-  refreshTimer = setInterval(refreshVisible, 5_000)
-  refreshVisible()
-}
 
 // ====== 内部页面图标 ======
 
@@ -182,6 +84,11 @@ function getInternalPageIcon(url: string) {
 // ====== 标签激活 ======
 
 async function handleTabClick(tab: Tab) {
+  if (!tab.pageId && tab.workspaceId) {
+    await mcp.activateSpace({ workspaceId: tab.workspaceId, tabId: tab.id })
+    emit('update:open', false)
+    return
+  }
   const page = pageStore.getPage(tab.pageId)
   if (page) {
     const group = containerStore.getGroup(page.groupId)
@@ -205,7 +112,7 @@ async function handleCloseTab(tab: Tab) {
 
 function getGridColumns(): number {
   if (!gridRef.value) return 2
-  const cols = getComputedStyle(gridRef.value)
+  const cols = window.getComputedStyle(gridRef.value)
     .gridTemplateColumns.split(' ')
     .filter(Boolean).length
   return cols > 0 ? cols : 2
@@ -250,17 +157,7 @@ watch(() => props.open, open => {
     selectedWorkspaceId.value = '__all__'
     searchQuery.value = ''
     focusedIndex.value = -1
-    document.addEventListener('visibilitychange', syncVisibility)
-  } else {
-    document.removeEventListener('visibilitychange', syncVisibility)
   }
-  syncVisibility()
-}, { immediate: true })
-
-onUnmounted(() => {
-  document.removeEventListener('visibilitychange', syncVisibility)
-  observer.disconnect()
-  stopAutoRefresh()
 })
 
 watch(selectedWorkspaceId, () => { focusedIndex.value = -1 })
@@ -315,7 +212,7 @@ watch(selectedWorkspaceId, () => { focusedIndex.value = -1 })
             :style="{ backgroundColor: ws.color }"
           />
           {{ ws.title }}
-          <span class="opacity-70">({{ getTabCountForWorkspace(ws.id) }})</span>
+          <span class="opacity-70">({{ tabsForWorkspace(ws.id).length }})</span>
         </button>
       </div>
 
@@ -375,6 +272,12 @@ watch(selectedWorkspaceId, () => { focusedIndex.value = -1 })
             >
               <Globe class="w-5 h-5 text-muted-foreground/30" />
             </div>
+            <span
+              v-if="spacesByTab.has(tab.id)"
+              class="absolute inset-x-2 bottom-2 truncate rounded-md bg-black/75 px-2 py-1 text-left text-xs text-white"
+            >
+              {{ spacesByTab.get(tab.id)?.control === 'agent' ? 'Agent 操作中' : '由你控制' }} · {{ spacesByTab.get(tab.id)?.title }}
+            </span>
           </div>
 
           <!-- 标签信息 -->

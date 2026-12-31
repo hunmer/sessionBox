@@ -39,6 +39,8 @@ const WINDOW_RESIZE_GUTTER = 6
 const FREEZE_BATCH_SIZE = 4
 const FREEZE_BATCH_DELAY_MS = 200
 const BUSY_RECHECK_MS = 30_000
+const AGENT_VIEWPORT = { x: 0, y: 0, width: 1280, height: 800 }
+const EMPTY_VIEWPORT = { x: 0, y: 0, width: 0, height: 0 }
 
 class WebviewManager {
   private sessionProxyEnabled = new Map<string, boolean>()
@@ -47,6 +49,7 @@ class WebviewManager {
   private mainWindow: BrowserWindow | null = null
   private activeTabId: string | null = null
   private visibleTabIds = new Set<string>()
+  private agentTabs = new Set<string>()
   private overlayVisible = true
   private multiBoundsActive = false
   private freezeTimer: ReturnType<typeof setTimeout> | null = null
@@ -349,6 +352,8 @@ class WebviewManager {
       sendProxyInfo(this.mainWindow, tabId, null)
     }
 
+    // 原生 WebContentsView 隐藏后再设置尺寸，Chromium 的初始视口仍可能是 0×0。
+    if (this.agentTabs.has(tabId)) view.setBounds(AGENT_VIEWPORT)
     view.setVisible(false)
 
     const entry: ViewEntry = {
@@ -360,6 +365,7 @@ class WebviewManager {
       lastNonAuthUrl: lastNonAuthUrl || (isGoogleAuthUrl(url) ? undefined : url)
     }
     this.views.set(tabId, entry)
+    if (this.agentTabs.has(tabId)) this.setAgentActive(tabId, true)
     this.startFreezeTimer()
     pluginEventBus.emit('tab:created', { tabId, pageId, url })
 
@@ -398,7 +404,7 @@ class WebviewManager {
       view.webContents.setZoomLevel(savedZoom)
     }
 
-    void (async () => {
+    entry.initialNavigation = (async () => {
       try {
         if (applyProxyPromise) await applyProxyPromise
         await this.refreshProxyInfo(tabId)
@@ -412,7 +418,7 @@ class WebviewManager {
           message: error instanceof Error ? error.message : String(error)
         })
       }
-    })()
+    })().finally(() => { entry.initialNavigation = undefined })
 
   }
 
@@ -420,6 +426,31 @@ class WebviewManager {
     if (url.startsWith('sessionbox://')) return
     const external = chrome ?? (!!containerId && getContainerById(containerId)?.type === 'chrome')
     this.pendingViews.set(tabId, { url, pageId, containerId, lastNonAuthUrl, chrome: external })
+  }
+
+  setAgentActive(tabId: string, active: boolean): void {
+    if (active) this.agentTabs.add(tabId)
+    else this.agentTabs.delete(tabId)
+    const entry = this.views.get(tabId)
+    if (!entry) return
+    entry.view.setAgentControlled(active)
+    entry.agentPopup = active ? url => this.navigate(tabId, url) : undefined
+    if (!this.visibleTabIds.has(tabId)) entry.view.setBounds(active ? AGENT_VIEWPORT : EMPTY_VIEWPORT)
+    if (!active) this.startFreezeTimer()
+  }
+
+  async agentPage(tabId: string, signal: AbortSignal, url?: string): Promise<Electron.WebContents> {
+    const wc = this.ensureWebContentsForTab(tabId) ?? await this.waitForWebContents(tabId)
+    const entry = this.views.get(tabId)
+    await entry?.initialNavigation
+    signal.throwIfAborted()
+    if (!entry || wc.isDestroyed() || !this.agentTabs.has(tabId)) throw new Error('Tab unavailable')
+    if (url) {
+      if (!allowGoogleLogin(entry, this.mainWindow!, url)) throw new Error('Login requires user control')
+      signal.throwIfAborted()
+      await wc.loadURL(url)
+    }
+    return wc
   }
 
   async waitForWebContents(tabId: string, timeoutMs = 10_000): Promise<Electron.WebContents> {
@@ -506,6 +537,7 @@ class WebviewManager {
 
   destroyView(tabId: string): void {
     pluginEventBus.emit('tab:closed', { tabId })
+    this.agentTabs.delete(tabId)
     this.pendingViews.delete(tabId)
     const requestedWebview = this.requestedWebviews.delete(tabId)
     if (requestedWebview && this.mainWindow && !this.mainWindow.isDestroyed()) {
@@ -537,8 +569,9 @@ class WebviewManager {
       if (!entry) continue
       entry.lastActiveAt = Date.now()
       this.startFreezeTimer()
+      if (this.agentTabs.has(id)) entry.view.setBounds(AGENT_VIEWPORT)
       entry.view.setVisible(false)
-      entry.view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+      if (!this.agentTabs.has(id)) entry.view.setBounds(EMPTY_VIEWPORT)
     }
     this.visibleTabIds = next
   }
@@ -855,7 +888,7 @@ class WebviewManager {
     let released = 0
 
     for (const [tabId, entry] of this.views) {
-      if (tabId === this.activeTabId || this.visibleTabIds.has(tabId)) continue
+      if (tabId === this.activeTabId || this.visibleTabIds.has(tabId) || this.agentTabs.has(tabId)) continue
       const remaining = entry.lastActiveAt + threshold - now
       if (remaining > 0) {
         delay = Math.min(delay, remaining)
@@ -982,13 +1015,25 @@ class WebviewManager {
     return result
   }
 
-  async captureTab(tabId: string): Promise<string | null> {
+  async capturePreview(tabId: string): Promise<Electron.NativeImage | null> {
+    const view = this.views.get(tabId)?.view
+    if (!view || view.webContents.isDestroyed()) return null
+    return view.capturePreview()
+  }
+
+  async captureTab(tabId: string, preview = false): Promise<string | null> {
     const entry = this.views.get(tabId)
     if (!entry || entry.view.webContents.isDestroyed()) return null
 
     try {
-      const image = await entry.view.webContents.capturePage()
-      if (image.isEmpty()) return null
+      const image = preview ? await this.capturePreview(tabId) : await entry.view.webContents.capturePage()
+      if (!image || image.isEmpty()) return null
+      if (preview) {
+        const { width, height } = image.getSize()
+        const scale = Math.min(1, 640 / width, 480 / height)
+        const thumbnail = scale < 1 ? image.resize({ width: Math.max(1, Math.round(width * scale)) }) : image
+        return 'data:image/jpeg;base64,' + thumbnail.toJPEG(72).toString('base64')
+      }
       // 概览对话框预览卡片已放大（80vw 网格 2~4 列），640 宽避免放大模糊
       const resized = image.resize({ width: 640 })
       return resized.toDataURL()
@@ -997,13 +1042,21 @@ class WebviewManager {
     }
   }
 
-  async captureTabs(tabIds: string[]): Promise<Map<string, string | null>> {
+  async captureTabs(tabIds: string[], workspacePreview = false): Promise<Map<string, string | null>> {
     const results = new Map<string, string | null>()
+    const unique = [...new Set(tabIds)]
     const batchSize = 4
-    for (let i = 0; i < tabIds.length; i += batchSize) {
-      const batch = tabIds.slice(i, i + batchSize)
+    for (let i = 0; i < unique.length; i += batchSize) {
+      const batch = unique.slice(i, i + batchSize)
       await Promise.all(batch.map(async (id) => {
-        results.set(id, await this.captureTab(id))
+        const pending = this.pendingViews.get(id)
+        if (workspacePreview && pending && !pending.chrome && !this.frozenTabUrls.has(id) && /^https?:\/\//i.test(pending.url)) {
+          // 重启后首次打开概览只预加载卡片所需的网页，等下一轮再取帧。
+          this.ensureWebContentsForTab(id)
+          results.set(id, null)
+          return
+        }
+        results.set(id, await this.captureTab(id, true))
       }))
     }
     return results

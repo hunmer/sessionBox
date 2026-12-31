@@ -80,6 +80,7 @@ export interface UpdateSource {
 
 interface StoreSchema {
   workspaces: Workspace[]
+  defaultWorkspaceId: string
   groups: Group[]
   containers: Container[]
   pages: Page[]
@@ -113,6 +114,7 @@ export const BOOKMARK_BAR_FOLDER_ID = '__bookmark_bar__'
 
 const defaults: StoreSchema = {
   workspaces: [{ id: DEFAULT_WORKSPACE_ID, title: '默认工作区', color: '#3b82f6', order: 0, isDefault: true }],
+  defaultWorkspaceId: '__active__',
   groups: [],
   containers: [{ id: 'default', name: '默认容器', icon: '📦', order: 0 }],
   pages: [],
@@ -171,9 +173,18 @@ export function listWorkspaces(): Workspace[] {
 }
 
 export function createWorkspace(title: string, color: string, icon?: string): Workspace {
+  return insertWorkspace(title, 'user', color, icon)
+}
+
+export function createAgentWorkspace(title: string): Workspace {
+  return insertWorkspace(title, 'agent', '#4385ef')
+}
+
+function insertWorkspace(title: string, source: 'agent' | 'user', color: string, icon?: string): Workspace {
   const workspaces = getCollection('workspaces')
   const workspace: Workspace = {
     id: randomUUID(),
+    source,
     title,
     color,
     order: workspaces.length
@@ -185,13 +196,86 @@ export function createWorkspace(title: string, color: string, icon?: string): Wo
   return workspace
 }
 
-export function updateWorkspace(id: string, data: Partial<Omit<Workspace, 'id'>>): void {
+export function updateWorkspace(id: string, data: Partial<Omit<Workspace, 'id' | 'source'>>): void {
   const workspaces = getCollection('workspaces')
   const idx = workspaces.findIndex((w) => w.id === id)
   if (idx === -1) throw new Error(`工作区 ${id} 不存在`)
-  workspaces[idx] = { ...workspaces[idx], ...data }
+  // IPC 参数不受 TS 类型约束，禁止通过普通编辑改写来源和标识。
+  const { id: _id, source: _source, ...changes } = data as Partial<Workspace>
+  workspaces[idx] = { ...workspaces[idx], ...changes }
   setCollection('workspaces', workspaces)
-  try { pluginEventBus.emit('workspace:updated', { id, ...data }) } catch {}
+  try { pluginEventBus.emit('workspace:updated', { id, ...changes }) } catch {}
+}
+
+export function deleteAgentWorkspace(id: string, tabId: string): void {
+  removeAgentWorkspace(id, { tabId })
+}
+
+export function deleteAgentWorkspaceFromMenu(id: string): string | undefined {
+  return removeAgentWorkspace(id, 'menu')
+}
+
+// 用户主动清理时允许空工作区。MCP 只能删除该连接最初创建的标签。
+function removalError(workspace: Workspace | undefined, defaultWorkspaceId: string, ownedTabs: Tab[],
+  hasGroups: boolean, request: 'menu' | { tabId: string }): string | undefined {
+  if (workspace?.source !== 'agent' || workspace.isDefault || workspace.id === DEFAULT_WORKSPACE_ID) {
+    return request === 'menu' ? '只能快捷删除 Agent 创建的工作区' : 'Protected workspace'
+  }
+  if (workspace.id === defaultWorkspaceId) {
+    return request === 'menu' ? '请先在设置中更改默认工作区' : 'Protected workspace'
+  }
+  const tab = ownedTabs[0]
+  if (request === 'menu') {
+    if (hasGroups) return '请先移出工作区中的分组'
+    if (ownedTabs.length > 1 || tab?.pageId) return '请先移出或关闭额外标签和关联页面的标签'
+    if (tab?.pinned) return '请先取消固定标签'
+  } else if (ownedTabs.length !== 1 || tab.id !== request.tabId || tab.pageId || tab.pinned || hasGroups) {
+    return 'Workspace changed. Leave it for the user.'
+  }
+}
+
+function commitAgentRemoval({ workspaces, tabs, splitStates }: StoreSchema, ids: Set<string>): void {
+  if (!ids.size) return
+  for (const id of ids) delete splitStates[id]
+  store.set({
+    workspaces: workspaces.filter(w => !ids.has(w.id)),
+    tabs: tabs.filter(t => !t.workspaceId || !ids.has(t.workspaceId)),
+    splitStates
+  })
+  for (const id of ids) {
+    try { pluginEventBus.emit('workspace:deleted', id) } catch {}
+  }
+}
+
+function removeAgentWorkspace(id: string, request: 'menu' | { tabId: string }): string | undefined {
+  const data = store.store
+  const workspace = data.workspaces.find(w => w.id === id)
+  const tabs = data.tabs.filter(t => t.workspaceId === id)
+  const error = removalError(workspace, data.defaultWorkspaceId, tabs, data.groups.some(g => g.workspaceId === id), request)
+  if (error) throw new Error(error)
+  commitAgentRemoval(data, new Set([id]))
+  return tabs[0]?.id
+}
+
+export function clearFinishedAgentWorkspaces(active: ReadonlySet<string>) {
+  const data = store.store
+  const byWorkspace = Map.groupBy(data.tabs, tab => tab.workspaceId)
+  const grouped = new Set(data.groups.map(group => group.workspaceId))
+  const ids = new Set<string>()
+  const tabIds: string[] = []
+  let skipped = 0
+  for (const ws of data.workspaces) {
+    if (ws.source !== 'agent' || active.has(ws.id)) continue
+    const tabs = byWorkspace.get(ws.id) ?? []
+    if (removalError(ws, data.defaultWorkspaceId, tabs, grouped.has(ws.id), 'menu')) {
+      skipped++
+      continue
+    }
+    ids.add(ws.id)
+    if (tabs[0]) tabIds.push(tabs[0].id)
+  }
+  commitAgentRemoval(data, ids)
+  return { workspaceIds: [...ids], tabIds, skipped }
 }
 
 export function deleteWorkspace(id: string): void {
@@ -735,7 +819,7 @@ export function setAskContainerOnOpen(enabled: boolean): void {
 }
 
 export function getDefaultWorkspaceId(): string {
-  return store.get('defaultWorkspaceId', '__active__')
+  return store.get('defaultWorkspaceId', defaults.defaultWorkspaceId)
 }
 
 export function setDefaultWorkspaceId(id: string): void {
@@ -792,9 +876,11 @@ export function getSplitState(workspaceId: string): SplitLayoutData | null {
 }
 
 export function setSplitState(workspaceId: string, data: SplitLayoutData): void {
-  const states = store.get('splitStates', defaults.splitStates)
-  states[workspaceId] = data
-  store.set('splitStates', states)
+  const { workspaces, splitStates } = store.store
+  // 切换工作区时迟到的保存请求不能重新写入已删除的布局。
+  if (!workspaces.some(w => w.id === workspaceId)) return
+  splitStates[workspaceId] = data
+  store.set('splitStates', splitStates)
 }
 
 export function clearSplitState(workspaceId: string): void {

@@ -5,9 +5,10 @@ import type { BrowserWindow } from 'electron'
  * 每个工具通过此接口访问主进程能力
  */
 export interface ToolContext {
+  sessionId: string
   store: typeof import('../store')
   bookmarkStore: typeof import('../bookmark-store')
-  webviewManager: any
+  webviewManager: typeof import('../webview-manager').webviewManager
   mainWindow: BrowserWindow | null
 }
 

@@ -8,6 +8,7 @@ interface WebviewSpec {
   partition: string
   userAgent: string
   visible: boolean
+  preview?: boolean
   bounds: { x: number; y: number; width: number; height: number }
 }
 
@@ -109,8 +110,8 @@ onMounted(async () => {
   cleanups.push(
     window.api.on('tab-webview:create', (payload) => addView(payload as WebviewSpec)),
     window.api.on('tab-webview:set-visible', (payload) => {
-      const { tabId, visible } = payload as { tabId: string; visible: boolean }
-      if (views.value[tabId]) views.value[tabId].visible = visible
+      const { tabId, visible, preview = false } = payload as Pick<WebviewSpec, 'tabId' | 'visible' | 'preview'>
+      if (views.value[tabId]) Object.assign(views.value[tabId], { visible, preview })
     }),
     window.api.on('tab-webview:set-bounds', (payload) => {
       const { tabId, bounds } = payload as Pick<WebviewSpec, 'tabId' | 'bounds'>
@@ -156,7 +157,11 @@ onUnmounted(() => {
         :useragent="view.userAgent"
         class="fixed bg-background"
         :style="{
-          display: view.visible ? 'flex' : 'none',
+          display: view.visible || view.preview || (view.bounds.width > 0 && view.bounds.height > 0) ? 'flex' : 'none',
+          visibility: view.visible || view.preview ? 'visible' : 'hidden',
+          opacity: view.preview && !view.visible ? 0 : 1,
+          transform: view.preview && !view.visible ? 'scale(.4)' : undefined,
+          transformOrigin: 'top left',
           ...boundsStyle(view),
           pointerEvents: view.visible ? 'auto' : 'none'
         }"

@@ -105,6 +105,11 @@ export function setupEventForwarding(
       tabId, pageId: entry.pageId, origin: target?.origin, login, disposition, frameName
     })
     if (!login) {
+      // Agent 的新窗口链接留在任务标签，避免切走用户正在使用的工作区。
+      if (entry.agentPopup) {
+        if (target && ['http:', 'https:'].includes(target.protocol)) entry.agentPopup(url)
+        return { action: 'deny' }
+      }
       win.webContents.send('on:tab:open-url', entry.pageId, url, entry.lastNonAuthUrl || wc.getURL())
       return { action: 'deny' }
     }
@@ -265,6 +270,7 @@ export function setupEventForwarding(
     autoSniff(url)
   })
 
+  wc.on('dom-ready', () => view.restoreAgentGlow())
   wc.on('did-start-loading', () => onNavState())
   wc.on('did-stop-loading', () => onNavState())
   wc.on('did-finish-load', () => {
@@ -326,7 +332,7 @@ export function setupEventForwarding(
 
   const notifyTabFocused = () => {
     const entry = views.get(tabId)
-    if (!entry || !canSend()) return
+    if (!entry || !canSend() || !view.isVisible()) return
     entry.lastActiveAt = Date.now()
     win.webContents.send('on:tab:focused', tabId)
   }

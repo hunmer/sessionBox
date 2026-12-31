@@ -16,6 +16,7 @@ export interface Proxy {
 // 工作区
 export interface Workspace {
   id: string
+  source?: 'agent' | 'user' // 旧工作区没有来源，按用户创建保护
   title: string
   color: string
   order: number

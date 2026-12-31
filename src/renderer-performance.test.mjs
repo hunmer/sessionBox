@@ -259,10 +259,11 @@ test('标签概览只截取可见网页，每批至多 4 个，隐藏、关闭�
   const calls = []
   const store = { sortedTabs: Array.from({ length: 500 }, (_, i) => ({ id: String(i), url: 'https://example.test' })),
     frozenTabIds: new Set(['2']) }
-  const services = { useWorkspaceStore: () => ({}), usePageStore: () => ({}),
-    useContainerStore: () => ({}), useTabStore: () => store }
+  store.sortedTabs[0].workspaceId = 'w0'
+  const services = { useWorkspaceStore: () => ({}), usePageStore: () => ({ pages: [] }),
+    useMcpStore: () => ({ spaces: [] }), useContainerStore: () => ({}), useTabStore: () => store }
   let observe, unmount
-  const { screenshots } = run(setup('./components/tabs/TabOverviewDialog.vue') + '\nexport { screenshots }', {
+  const globals = {
     document, defineProps: () => props, defineEmits() {},
     window: { api: { tab: { capture: ids => new Promise(resolve => calls.push({ ids, resolve })) } },
       IntersectionObserver: class {
@@ -274,7 +275,11 @@ test('标签概览只截取可见网页，每批至多 4 个，隐藏、关闭�
     },
     require: id => id === 'vue' ? { ...vue, onUnmounted: fn => { unmount = fn } } : services,
     setInterval: fn => { timers.add(fn); return fn }, clearInterval: fn => timers.delete(fn),
-  })
+  }
+  Object.assign(services, run(read('./composables/useTabPreviews.ts'), globals))
+  const { screenshots, tabsForWorkspace } = run(setup('./components/tabs/TabOverviewDialog.vue') + '\nexport { screenshots, tabsForWorkspace }', globals)
+  assert.ok(tabsForWorkspace('w0').includes(store.sortedTabs[0]))
+  assert.ok(!tabsForWorkspace('w1').includes(store.sortedTabs[0]))
   props.open = true
   await vue.nextTick()
   assert.equal(calls.length, 0)
@@ -311,14 +316,20 @@ test('标签概览只截取可见网页，每批至多 4 个，隐藏、关闭�
 test('已关闭网页的绑定响应不会重新登记 WebContents', async () => {
   let mount, unmount, ready, complete
   const listeners = {}
-  const { bindElement, attachedTabIds } = run(setup('./components/tabs/WebviewHost.vue') +
-    '\nexport { bindElement, attachedTabIds }', {
+  const { bindElement, attachedTabIds, views } = run(setup('./components/tabs/WebviewHost.vue') +
+    '\nexport { bindElement, attachedTabIds, views }', {
     window: { api: { on: (name, fn) => { listeners[name] = fn; return () => {} },
       tab: { listRequestedWebviews: async () => [], attachWebview: () => new Promise(r => { complete = r }) } } },
     require: id => id === 'vue' ? { ...vue, onMounted: fn => { mount = fn }, onUnmounted: fn => { unmount = fn } }
       : { useTabStore: () => ({}) },
   })
   await mount()
+  listeners['tab-webview:create']({ tabId: 'a' })
+  listeners['tab-webview:set-visible']({ tabId: 'a', visible: false, preview: true })
+  assert.equal(views.value.a.preview, true)
+  assert.equal(views.value.a.visible, false)
+  listeners['tab-webview:set-visible']({ tabId: 'a', visible: true })
+  assert.equal(views.value.a.preview, false)
   bindElement('a', { getWebContentsId: () => 1, addEventListener: (_, fn) => { ready = fn } })
   ready()
   listeners['tab-webview:destroy']({ tabId: 'a' })
@@ -420,4 +431,86 @@ test('横竖标签栏限制渲染范围，聚焦折叠成员时展开，拖动�
       store.groupedWorkspaceTabs = rows
     } finally { scope.stop() }
   }
+})
+
+test('工作区菜单保留空工作区，概览只显示有标签的工作区，优先任务页与最近访问', () => {
+  const workspaces = [
+    { id: '__default__' }, { id: 'work' }, { id: 'agent', source: 'agent' }, { id: 'empty' }
+  ]
+  const sortedTabs = vue.reactive([
+    { id: 'old', pageId: '' },
+    { id: 'first', pageId: 'p' }, { id: 'last', workspaceId: 'work' },
+    { id: 'task', workspaceId: 'agent' }, { id: 'note', workspaceId: 'agent' },
+  ])
+  const services = {
+    useWorkspaceStore: () => ({ sortedWorkspaces: workspaces, lastTabIds: new Map([['work', 'last'], ['agent', 'note']]) }),
+    useMcpStore: () => ({ spaces: [{ workspaceId: 'agent', tabId: 'task', control: 'agent' }] }),
+    useTabStore: () => ({ sortedTabs, frozenTabIds: new Set() }),
+    useContainerStore: () => ({ getGroup: () => ({ workspaceId: 'work' }) }),
+    usePageStore: () => ({ getPage: id => id === 'p' ? { groupId: 'group' } : undefined }),
+    useThemeStore: () => ({})
+  }
+  const { cards, previewCards } = run(setup('./components/WorkspaceSwitcher.vue') + '\nexport { cards, previewCards }', {
+    require: id => id === 'vue' ? vue : services,
+    defineProps: () => ({ workspaces }),
+  })
+  assert.deepEqual(cards.value.map(c => [c.workspace.id, c.tab?.id, c.count]), [
+    ['__default__', 'old', 1], ['work', 'last', 2], ['agent', 'task', 2], ['empty', undefined, 0]
+  ])
+  assert.deepEqual(previewCards.value.map(c => c.workspace.id), ['__default__', 'work', 'agent'])
+  sortedTabs.splice(0)
+  assert.equal(previewCards.value.length, 0)
+  assert.equal(cards.value.length, 4)
+})
+
+test('菜单只允许快捷删除 Agent 工作区，避免重复点击和意外切换', async () => {
+  const calls = []
+  const services = {
+    useWorkspaceStore: () => ({ isDefaultWorkspace: id => id === '__default__' }),
+    useMcpStore: () => ({ spaces: [] }), usePageStore: () => ({}),
+    useTabStore: () => ({}), useContainerStore: () => ({}), useThemeStore: () => ({})
+  }
+  const { quickDelete } = run(setup('./components/WorkspaceSwitcher.vue') + '\nexport { quickDelete }', {
+    require: id => id === 'vue' ? vue : services,
+    defineProps: () => ({}),
+    window: { api: { mcp: { deleteWorkspace: async id => calls.push(id) } } }
+  })
+  await quickDelete({ id: 'legacy' })
+  await quickDelete({ id: 'user', source: 'user' })
+  await quickDelete({ id: '__default__', source: 'agent' })
+  const agent = { id: 'agent', source: 'agent' }
+  await Promise.all([quickDelete(agent), quickDelete(agent)])
+  assert.deepEqual(calls, ['agent'])
+})
+
+test('清理入口含空的已结束工作区，排除用户创建、运行和接管中工作区，防止重复提交', async () => {
+  const workspaces = [
+    { id: 'user', source: 'user' }, { id: 'old' },
+    ...['running', 'manual', 'done', 'empty'].map(id => ({ id, source: 'agent' }))
+  ]
+  const mcp = vue.reactive({ spaces: [
+    { workspaceId: 'running', control: 'agent' }, { workspaceId: 'manual', control: 'user' }
+  ] })
+  const calls = []
+  const services = {
+    useWorkspaceStore: () => ({ sortedWorkspaces: workspaces, lastTabIds: new Map(), isDefaultWorkspace: () => false }),
+    useMcpStore: () => mcp, usePageStore: () => ({}), useContainerStore: () => ({}), useThemeStore: () => ({}),
+    useTabStore: () => ({ sortedTabs: [{ id: 't1', workspaceId: 'done' }], frozenTabIds: new Set() }),
+    toast: { success() {}, info() {} }
+  }
+  const { finishedCount, clearFinished } = run(setup('./components/WorkspaceSwitcher.vue') + '\nexport { finishedCount, clearFinished }', {
+    require: id => id === 'vue' ? vue : services,
+    defineProps: () => ({ workspaces }),
+    window: { api: { mcp: { clearFinishedWorkspaces: async () => {
+      calls.push('clear')
+      return { deleted: 2, skipped: 0 }
+    } } } }
+  })
+  assert.equal(finishedCount.value, 2)
+  await Promise.all([clearFinished(), clearFinished()])
+  assert.deepEqual(calls, ['clear'])
+  mcp.spaces.push({ workspaceId: 'done', control: 'agent' }, { workspaceId: 'empty', control: 'agent' })
+  assert.equal(finishedCount.value, 0)
+  await clearFinished()
+  assert.deepEqual(calls, ['clear'])
 })

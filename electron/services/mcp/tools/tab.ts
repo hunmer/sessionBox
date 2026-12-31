@@ -1,18 +1,19 @@
+import { agentSpaces } from '../spaces'
 import { z } from 'zod'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ToolContext } from '../types'
 
 /** 成功响应 */
 function ok(data: Record<string, unknown>) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...data }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ success: true, ...data }) }]
   }
 }
 
 /** 错误响应 */
 function err(message: string) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ success: false, error: message }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ success: false, error: message }) }]
   }
 }
 
@@ -82,6 +83,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId, url }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         ctx.webviewManager.navigate(tabId, url)
         return ok({ tabId, url })
       } catch (error: any) {
@@ -99,6 +101,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         ctx.webviewManager.destroyView(tabId)
         ctx.store.deleteTab(tabId)
         return ok({ tabId, closed: true })
@@ -117,6 +120,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         ctx.webviewManager.switchView(tabId)
         return ok({ tabId, activated: true })
       } catch (error: any) {
@@ -135,6 +139,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId, ignoreCache }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         if (ignoreCache) {
           ctx.webviewManager.forceReload(tabId)
         } else {
@@ -156,6 +161,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         ctx.webviewManager.goBack(tabId)
         return ok({ tabId, action: 'go_back' })
       } catch (error: any) {
@@ -173,6 +179,7 @@ export function registerTabTools(server: McpServer, ctx: ToolContext): number {
     },
     async ({ tabId }) => {
       try {
+        agentSpaces.assertLegacyAllowed(tabId)
         ctx.webviewManager.goForward(tabId)
         return ok({ tabId, action: 'go_forward' })
       } catch (error: any) {
