@@ -12,6 +12,15 @@ import { trackDownload } from '../system-downloads'
 import { resolveDownloadPath } from '../download-path'
 import { join } from 'path'
 
+// 弹窗被拒后 Midjourney 会在原标签继续 Google 登录，再转发弹窗会启动第二次授权。
+function usesMidjourneyLoginRedirect(source: string, target: URL): boolean {
+  return source.startsWith('https://www.midjourney.com/')
+    && target.origin === 'https://www.midjourney.com'
+    && target.pathname === '/__/auth/handler'
+    && target.searchParams.get('authType') === 'signInViaPopup'
+    && target.searchParams.get('providerId') === 'google.com'
+}
+
 export function setupEventForwarding(
   tabId: string,
   view: BaseTabView,
@@ -52,11 +61,14 @@ export function setupEventForwarding(
 
   wc.setWindowOpenHandler(({ url, disposition, frameName }) => {
     const entry = views.get(tabId)
-    const accepted = isWebUrl(url) && !!entry && canSend()
+    const target = URL.parse(url)
+    const useRedirect = target && usesMidjourneyLoginRedirect(wc.getURL(), target)
+    const accepted = isWebUrl(url) && !!entry && canSend() && !useRedirect
     console.log('[WebviewManager] window open requested', {
       tabId,
       pageId: entry?.pageId ?? null,
-      url,
+      origin: target?.origin,
+      useRedirect,
       disposition,
       frameName,
       accepted

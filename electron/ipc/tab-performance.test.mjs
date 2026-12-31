@@ -60,8 +60,43 @@ function createHarness({ removeTab = () => {} } = {}) {
     view.setVisible(false)
     manager.views.set(id, { view, pageId: 'page', containerId: 'c', tabId: id, lastActiveAt: 0 })
   }
-  return { manager, data, messages, addView, views, reads: () => reads, restore: handlers['tab:restore-all'] }
+  function attachWindowHandler(id, sourceUrl) {
+    let handler
+    addView(id, {
+      getURL: () => sourceUrl,
+      session: { on() {} },
+      on() {},
+      setWindowOpenHandler(fn) { handler = fn },
+    })
+    messages.length = 0 // 忽略 addView 初始化时的可见性通知
+    const { view } = manager.views.get(id)
+    load('../services/webview/events.ts').setupEventForwarding(
+      id, view, win, manager.views, new Map(), () => {}, () => false
+    )
+    return url => handler({ url, disposition: 'new-window', frameName: '123' })
+  }
+  return { manager, data, messages, addView, views, attachWindowHandler, reads: () => reads, restore: handlers['tab:restore-all'] }
 }
+
+test('Midjourney 原页回退到 Google 登录时不额外创建弹窗标签', () => {
+  const { attachWindowHandler, messages } = createHarness()
+  const open = attachWindowHandler('a', 'https://www.midjourney.com/auth/signin')
+  const popup = 'https://www.midjourney.com/__/auth/handler?authType=signInViaPopup&providerId=google.com'
+  assert.deepEqual(open(popup), { action: 'deny' })
+  assert.deepEqual(messages, [])
+})
+
+test('正常新窗口和其他站点的登录弹窗仍各转发一次', () => {
+  const { attachWindowHandler, messages } = createHarness()
+  for (const [id, origin, path] of [
+    ['a', 'https://www.midjourney.com', '/imagine'],
+    ['b', 'https://example.test', '/__/auth/handler?authType=signInViaPopup&providerId=google.com'],
+  ]) {
+    const open = attachWindowHandler(id, origin)
+    assert.deepEqual(open(origin + path), { action: 'deny' })
+    assert.deepEqual(messages.splice(0), [['on:tab:open-url', 'page', origin + path, origin]])
+  }
+})
 
 test('批量恢复只读一次配置，保留顺序、容器与两种 URL 策略', () => {
   const { data, manager, restore, reads } = createHarness()
