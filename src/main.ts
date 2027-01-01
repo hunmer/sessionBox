@@ -21,6 +21,10 @@ const app = createApp(views.get(view || '') || App).use(pinia)
 
 // 在首次渲染前应用主题，避免闪烁
 import { useThemeStore } from './stores/theme'
-useThemeStore()
-
-app.mount('#app')
+if (typeof window.api?.on === 'function') {
+  useThemeStore()
+  app.mount('#app')
+} else {
+  document.getElementById('app')!.textContent =
+    '未加载 SessionBox 桌面接口。请在桌面客户端中打开此页面。若已在客户端中，请重启客户端。'
+}
