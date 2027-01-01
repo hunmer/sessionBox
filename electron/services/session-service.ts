@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { URL } from 'node:url'
 import { webviewManager } from './webview-manager'
 import { getPageById, getSessionApiSettings, listPages } from './store'
+import { describe, openApi } from './plugin-http-guide'
 import { pluginGateway } from './plugin-gateway'
 
 export interface SessionCookie {
@@ -77,12 +78,30 @@ export function startSessionApiServer(port = getSessionApiSettings().port, token
   if (activeServer) return activeServer
   const server = createServer(async (req, res) => {
     try {
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+      const docs = /^\/docs\/([\w.-]+)\/(openapi\.json|api\.md)$/.exec(parsed.pathname)
+      if (docs) {
+        const target = pluginGateway.match('/api/' + docs[1])?.target
+        if (!target?.routes.length) return json(res, 404, { error: 'not_found' })
+        if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+          return json(res, 405, { error: 'method_not_allowed' })
+        }
+        const base = 'http://127.0.0.1:' + req.socket.localPort + pluginGateway.debugPath(target.pluginId, '/').slice(0, -1)
+        const spec = docs[2] === 'openapi.json'
+        const content = req.method !== 'GET' ? undefined :
+          spec ? JSON.stringify(openApi(target, base), null, 2) : describe(target, base)
+        res.writeHead(req.method === 'OPTIONS' ? 204 : 200, {
+          'Content-Type': (spec ? 'application/json' : 'text/markdown') + '; charset=utf-8',
+          'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
+        })
+        return res.end(content)
+      }
       // 插件 API 网关（/api/{pluginId}/**）优先：不做 Bearer 校验（与插件直连端口同等暴露面，仅 127.0.0.1），
       // CORS 预检一并转发由插件服务自行处理
-      if (await pluginGateway.proxy(req, res, new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`))) return
+      if (await pluginGateway.proxy(req, res, parsed)) return
       if (req.method === 'OPTIONS') return json(res, 204, {})
       if (token && req.headers.authorization !== `Bearer ${token}`) return json(res, 401, { error: 'unauthorized' })
-      const parsed = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`)
       if (req.method === 'GET' && parsed.pathname === '/api/v1/pages') {
         const openViews = webviewManager.listOpenPageViews()
         const openByPage = new Map(openViews.map((view) => [view.pageId, view]))

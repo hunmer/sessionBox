@@ -3,8 +3,8 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { Check, RefreshCw, UserRound } from 'lucide-vue-next'
 import type { PluginAccountState } from '../../../shared/plugin-http'
 
-const props = defineProps<{ pluginId: string; disabled?: boolean }>()
-const emit = defineEmits<{ change: [state: PluginAccountState | null]; refreshed: [] }>()
+const props = defineProps<{ pluginId: string; disabled?: boolean; hideRefresh?: boolean }>()
+const emit = defineEmits<{ change: [state: PluginAccountState | null] }>()
 const state = ref<PluginAccountState | null>(null)
 const busy = ref(false)
 const refreshed = ref(false)
@@ -26,7 +26,6 @@ async function refresh(choice?: string, manual = false) {
     if (disposed) return
     update(account)
     if (manual) {
-      emit('refreshed')
       refreshed.value = true
       feedbackTimer = setTimeout(() => { refreshed.value = false }, 1200)
     }
@@ -34,6 +33,7 @@ async function refresh(choice?: string, manual = false) {
     error.value = String(e)
   } finally { busy.value = false }
 }
+defineExpose({ refresh: () => refresh() })
 function focus() { void refresh() }
 const stop = window.api.on('plugin-account', (id, account) => {
   if (props.pluginId === id) update(account as PluginAccountState | null)
@@ -60,7 +60,7 @@ onUnmounted(() => {
       <option v-if="state.selected && !state.pages.some(p => p.value === state?.selected)" :value="state.selected" disabled>页面已失效</option>
       <option v-for="page in state.pages" :key="page.value" :value="page.value">{{ page.label }}</option>
     </select>
-    <button type="button" title="刷新账号页面" aria-label="刷新账号页面" :aria-busy="busy"
+    <button v-if="!hideRefresh" type="button" title="刷新账号页面" aria-label="刷新账号页面" :aria-busy="busy"
       class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
       :disabled="busy || disabled" @click="refresh(undefined, true)">
       <Check v-if="refreshed" class="size-4 text-emerald-600" />

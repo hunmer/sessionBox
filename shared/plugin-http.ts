@@ -1,3 +1,5 @@
+export type HttpGuideAction = 'prompt' | 'download' | 'link'
+
 export type HttpOptions =
   | { source: 'pages'; hosts: string[] }
   | { source: 'route'; path: string; items?: string; value?: string; label?: string; kind?: string }

@@ -1,9 +1,10 @@
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { pluginGateway } from '../services/plugin-gateway'
 import { sitePages } from '../services/plugin-accounts'
+import { guideUrls, httpGuidePrompt, saveHttpGuide } from '../services/plugin-http-guide'
 import { createTaskQueue } from '../services/plugin-task-queue'
-import type { HttpOption, HttpOptionRequest, TaskScope, QueueAction } from '../../shared/plugin-http'
+import type { HttpGuideAction, HttpOption, HttpOptionRequest, TaskScope, QueueAction } from '../../shared/plugin-http'
 import { webviewManager } from '../services/webview-manager'
 import { getSessionApiSettings, listPages } from '../services/store'
 
@@ -41,6 +42,24 @@ export function registerHttpDebug(currentPage?: (id: string) => Promise<string |
   ipcMain.handle('plugin:http-open', (_event, pluginId?: string) => open(pluginId))
 
   const origin = () => 'http://127.0.0.1:' + getSessionApiSettings().port
+  const baseUrl = (id: string) => origin() + pluginGateway.debugPath(id, '/').slice(0, -1)
+  ipcMain.handle('plugin:http-guide', async (event, pluginId: string, action: HttpGuideAction) => {
+    if (!windows.has(event.sender)) throw new Error('仅限 HTTP 调试窗口')
+    const plugin = pluginGateway.list().find(p => p.pluginId === pluginId)
+    if (!plugin?.routes.length) throw new Error('当前插件暂无可导出的接口')
+    const base = baseUrl(pluginId)
+    if (action === 'link') {
+      const url = guideUrls(base).json
+      clipboard.writeText(url)
+      return url
+    }
+    if (action === 'prompt') {
+      clipboard.writeText(httpGuidePrompt(plugin, base))
+      return ''
+    }
+    if (action === 'download') return saveHttpGuide(plugin, base, app.getPath('downloads'))
+    throw new Error('未知的接入操作')
+  })
   // 任务由主进程持有，关窗只释放前台请求和事件订阅。
   let tasks: ReturnType<typeof createTaskQueue> | undefined
   ipcMain.handle('plugin:http-tasks', async (event, scope: TaskScope, action: QueueAction) => {
@@ -81,7 +100,7 @@ export function registerHttpDebug(currentPage?: (id: string) => Promise<string |
       sender.once('destroyed', unsubscribe)
     }
     return pluginGateway.list().map(({ pluginId, routes, metadata }) => ({
-      pluginId, routes, metadata, pageSite: pageSites.get(pluginId), base: origin() + pluginGateway.debugPath(pluginId, '/').slice(0, -1)
+      pluginId, routes, metadata, pageSite: pageSites.get(pluginId), base: baseUrl(pluginId)
     }))
   })
   ipcMain.handle('plugin:http-options', async (event, request: HttpOptionRequest): Promise<HttpOption[]> => {

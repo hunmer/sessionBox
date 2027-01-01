@@ -8,6 +8,7 @@ test('后台任务按账号限流、先进先出、独立停止，复用参数�
   })
   const calls = []
   const releases = {}
+  const polling = Object.fromEntries(['a', 'b', 'c', 'e'].map(id => [id, Promise.withResolvers()]))
   const queue = createTaskQueue(async (scope, path, body) => {
     if (body) {
       const {prompt} = JSON.parse(body)
@@ -15,7 +16,10 @@ test('后台任务按账号限流、先进先出、独立停止，复用参数�
       return {status:202,text:JSON.stringify({id:prompt})}
     }
     const id = path.split('/').pop()
-    return new Promise(resolve => { releases[id] = () => resolve({status:200,text:'{"status":"completed"}'}) })
+    return new Promise(resolve => {
+      releases[id] = () => resolve({status:200,text:'{"status":"completed"}'})
+      polling[id].resolve()
+    })
   }, () => {})
   const scope = {pluginId:'p',page:'A',route:'POST /draw'}
   const form = { task:{path:'/jobs/:id',concurrency:2,intervalMs:1,submit:{async:true},success:['completed'],failure:['failed']},
@@ -26,13 +30,13 @@ test('后台任务按账号限流、先进先出、独立停止，复用参数�
   const third = submit('c')
   const fourth = submit('d')
   submit('e','B')
-  await new Promise(resolve=>setTimeout(resolve,25))
+  await Promise.all([polling.a.promise, polling.b.promise, polling.e.promise])
   assert.deepEqual(calls,[['A','a'],['A','b'],['B','e']])
   assert.equal(queue.list(scope).length,4)
   assert.deepEqual(queue.list(scope).find(x=>x.id===first).params,{prompt:'a',images:['https://img/test']})
   queue.stop(scope,fourth)
   releases.b()
-  await new Promise(resolve=>setTimeout(resolve,25))
+  await polling.c.promise
   assert.deepEqual(calls.at(-1),['A','c'])
   assert.equal(queue.list(scope).find(x=>x.id===second).status,'completed')
   assert.equal(queue.list(scope).find(x=>x.id===fourth).active,false)

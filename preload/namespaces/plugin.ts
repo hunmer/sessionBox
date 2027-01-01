@@ -1,10 +1,11 @@
-import type { PluginAccountState, RouteInfo, QueueAction, TaskEntry, TaskScope, HttpOptionRequest, HttpOption } from '../../shared/plugin-http'
+import type { HttpGuideAction, PluginAccountState, RouteInfo, QueueAction, TaskEntry, TaskScope, HttpOptionRequest, HttpOption } from '../../shared/plugin-http'
 import { ipcRenderer } from 'electron'
 import type { PluginMeta, PluginsDirInfo } from './types'
 
 export function createPluginApi() {
   return {
     openHttpDebug: (pluginId?: string): Promise<void> => ipcRenderer.invoke('plugin:http-open', pluginId),
+    httpGuide: (pluginId: string, action: HttpGuideAction): Promise<string> => ipcRenderer.invoke('plugin:http-guide', pluginId, action),
     httpList: (): Promise<Array<{ pluginId: string; pageSite?: string; base: string; routes: string[]; metadata: Record<string, RouteInfo> }>> =>
       ipcRenderer.invoke('plugin:http-list'),
     httpOptions: (request: HttpOptionRequest): Promise<HttpOption[]> =>

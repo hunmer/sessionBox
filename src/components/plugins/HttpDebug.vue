@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { PluginAccountState, HttpParam, RouteInfo, TaskEntry } from '../../../shared/plugin-http'
+import type { HttpGuideAction, PluginAccountState, HttpParam, RouteInfo, TaskEntry } from '../../../shared/plugin-http'
 import { linkedValues, visible } from '@/lib/http-workflow'
 import { useHttpWorkflow, type FormAction } from './useHttpWorkflow'
 import HttpImageField from './HttpImageField.vue'
@@ -11,7 +11,8 @@ import HttpSelect from './HttpSelect.vue'
 import HttpField from './HttpField.vue'
 import { buildRequest, initialValues, locationOf } from '@/lib/http-form'
 import { Button } from '@/components/ui/button'
-import { RefreshCw, Send } from 'lucide-vue-next'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { ChevronDown, Copy, Download, RefreshCw, Send, Sparkles } from 'lucide-vue-next'
 
 const api = window.api.plugin
 const plugins = ref<Awaited<ReturnType<typeof api.httpList>>>([])
@@ -28,9 +29,42 @@ const response = ref<Awaited<ReturnType<typeof api.httpSend>>>()
 const elapsed = ref(0)
 const accountRevision = ref(0)
 const optionsRevision = ref(0)
-function refreshAccountData() {
-  accountRevision.value++
-  optionsRevision.value++
+const accountPicker = ref<InstanceType<typeof PluginAccount>>()
+const refreshing = ref(false)
+const exporting = ref(false)
+const notice = ref('')
+let noticeTimer: ReturnType<typeof setTimeout>
+
+async function exportGuide(action: HttpGuideAction) {
+  if (!plugin.value || exporting.value) return
+  exporting.value = true
+  notice.value = ''
+  clearTimeout(noticeTimer)
+  try {
+    const destination = await api.httpGuide(id.value, action)
+    if (action === 'link') notice.value = 'OpenAPI 地址已复制：' + destination
+    else if (action === 'prompt') notice.value = '已复制含在线文档地址的提示词。'
+    else notice.value = 'Markdown 和 OpenAPI JSON 已保存到下载目录。'
+  } catch (e) {
+    notice.value = '接入 AI 失败，' + String(e).split('Error: ').pop()
+  } finally {
+    exporting.value = false
+    noticeTimer = setTimeout(() => { notice.value = '' }, 8000)
+  }
+}
+
+async function refreshAll() {
+  if (refreshing.value) return
+  refreshing.value = true
+  const previous = account.value
+  try {
+    await Promise.all([refresh(), accountPicker.value?.refresh()])
+    // 账号变化时子组件会自动查询。账号不变时也要重新读取积分和动态选项。
+    if (account.value === previous) {
+      accountRevision.value++
+      optionsRevision.value++
+    }
+  } finally { refreshing.value = false }
 }
 const stream = ref('')
 const custom = ref(false)
@@ -180,12 +214,21 @@ function switchPlugin() {
 
 async function refresh() {
   try {
-    accountRevision.value++
+    const list = await api.httpList()
     const previous = plugin.value
-    plugins.value = await api.httpList()
+    const previousFields = fields.value
+    plugins.value = list
     if (!id.value) id.value = plugins.value[0]?.pluginId || ''
     if (plugin.value && (!previous || (!pageTool.value && selected.value && !plugin.value.routes.includes(selected.value)))) {
       switchPlugin()
+    } else if (plugin.value && previous && selected.value && !pageTool.value) {
+      // 路由更新可能改变字段顺序，按位置和名称恢复原值，新增字段使用默认值。
+      const key = (field: HttpParam) => locationOf(method.value, field) + ':' + field.name
+      if (previousFields.length !== fields.value.length || fields.value.some((field, i) => key(field) !== key(previousFields[i]))) {
+        const saved = new Map(previousFields.map((field, i) => [key(field), values.value[i]]))
+        const defaults = initialValues(fields.value)
+        values.value = fields.value.map((field, i) => saved.has(key(field)) ? saved.get(key(field)) : defaults[i])
+      }
     }
   } catch (e) { error.value = String(e) }
 }
@@ -295,22 +338,38 @@ onMounted(() => {
   void refresh()
   unsubscribe = window.api.on('plugin-http-changed', refresh)
 })
-onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) })
+onUnmounted(() => { unsubscribe?.(); stopStream(); clearTimeout(noticeTimer); cancelAnimationFrame(frame) })
 </script>
 
 <template>
   <main class="flex flex-col h-screen bg-background text-foreground text-sm">
     <header class="flex flex-wrap items-center gap-3 border-b px-5 py-3">
-      <select v-model="id" aria-label="插件" :disabled="pending || !plugins.length" @change="switchPlugin">
+      <select v-model="id" aria-label="插件" :disabled="pending || refreshing || exporting || !plugins.length" @change="switchPlugin">
         <option v-if="id && !plugin" :value="id">{{ id }}（未注册）</option>
         <option v-for="item in plugins" :key="item.pluginId" :value="item.pluginId">{{ item.pluginId }}</option>
       </select>
-      <PluginAccount v-if="plugin" :key="id" :plugin-id="id" :disabled="pending" @change="changeAccount" @refreshed="refreshAccountData" />
+      <PluginAccount v-if="plugin" ref="accountPicker" :key="id" :plugin-id="id" hide-refresh
+        :disabled="pending || refreshing" @change="changeAccount" />
       <div class="ml-auto flex shrink-0 items-center gap-3">
-        <Button variant="ghost" size="sm" :disabled="pending" @click="refresh"><RefreshCw class="size-4" />刷新</Button>
+        <Button variant="ghost" size="sm" :disabled="pending || refreshing" @click="refreshAll"
+          title="刷新账号、积分、模型和接口列表">
+          <RefreshCw class="size-4" :class="{ 'animate-spin': refreshing }" />刷新
+        </Button>
         <Button v-if="plugin" variant="ghost" size="sm" @click="api.openLog(id)">查看日志</Button>
+        <DropdownMenu v-if="plugin">
+          <DropdownMenuTrigger as-child>
+            <Button size="sm" :disabled="exporting || !plugin.routes.length">
+              <Sparkles class="size-4" />接入 AI<ChevronDown class="size-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem @select="exportGuide('prompt')"><Copy class="size-4" />复制提示词</DropdownMenuItem>
+            <DropdownMenuItem @select="exportGuide('download')"><Download class="size-4" />下载文档</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
+    <p v-if="notice" role="status" class="border-b bg-muted/30 px-5 py-2 text-xs break-all select-text">{{ notice }}</p>
     <HttpAccountDetails v-if="plugin?.routes.includes('GET /v1/sessionbox/account') && current?.value && !current.error"
       :plugin-id="id" :page="current.value" :revision="accountRevision" />
     <div v-if="!plugin" class="m-auto text-muted-foreground">{{ error || '当前插件暂无 HTTP 路由，请启用插件或选择其他插件。' }}</div>
@@ -350,7 +409,11 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
           <button v-for="(tool, route) in pageTools" :key="route" :disabled="pending" class="block w-full p-2 text-left hover:bg-muted"
             :class="{ 'bg-accent': pageTool && route === selected }" @click="select(route, false, true)">{{ tool.description }}</button>
         </template>
-        <h2 class="px-2 py-2 text-xs text-muted-foreground">已注册路由</h2>
+        <div class="flex items-center justify-between px-2 py-2 text-xs">
+          <h2 class="text-muted-foreground">已注册路由</h2>
+          <button v-if="plugin.routes.length" class="text-primary hover:underline" :disabled="exporting"
+            title="仅复制当前插件的 OpenAPI JSON 导入地址" @click="exportGuide('link')">复制 OpenAPI 地址</button>
+        </div>
         <button v-for="route in plugin.routes" :key="route" :disabled="pending"
           class="block w-full rounded-md px-2 py-2 text-left hover:bg-muted"
           :class="{ 'bg-accent': !custom && !pageTool && route === selected }" @click="select(route)">
