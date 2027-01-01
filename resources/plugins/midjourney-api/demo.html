@@ -29,7 +29,7 @@ small{color:#70798d}#status{margin:0 0 14px}#jobs{flex:1}
 #studio label{flex:1;min-width:96px}#studio input[type=range]{padding:0}
 #layers{flex:1}#studio .row{margin:8px 0}#tools{margin:0 0 12px}
 </style>
-<header><h1>Midjourney · Imagine</h1><select id="account" aria-label="会话"></select><button id="history">最近图片</button></header>
+<header><h1>Midjourney · Imagine</h1><button id="history">最近图片</button></header>
 <main><aside>
 <div class="row" id="tools"><button id="local">＋ 本地图片</button><input hidden type="file" multiple id="files" accept="image/jpeg,image/png,image/webp"><button id="resume" hidden>返回画布</button><button id="addSelected" hidden>加入画布</button></div>
 <div id="edit" hidden>
@@ -81,6 +81,7 @@ small{color:#70798d}#status{margin:0 0 14px}#jobs{flex:1}
 <div id="gallery"></div>
 </section></main>
 <script>
+let sessionPage = new URLSearchParams(location.search).get('sessionPage') || ''
 const $ = id => document.getElementById(id)
 const form = $('form')
 const fields = form.elements
@@ -164,7 +165,7 @@ function render(job) {
     const image = new Image()
     image.alt = button.title
     image.loading = 'lazy'
-    const local = '/v1/images/files/' + encodeURIComponent(job.id) + '/' + index + '?page_id=' + encodeURIComponent($('account').value)
+    const local = './v1/images/files/' + encodeURIComponent(job.id) + '/' + index + '?page_id=' + encodeURIComponent(sessionPage)
     image.src = local + '&preview=1'
     image.onerror = () => { image.onerror = null; image.src = local }
     button.append(image)
@@ -192,10 +193,22 @@ function render(job) {
   $('gallery').prepend(card)
 }
 
+let accountRequests = new AbortController()
+window.addEventListener('sessionbox:account-change', ({ detail }) => {
+  if (typeof detail !== 'string' || detail === sessionPage) return
+  sessionPage = detail
+  accountRequests.abort()
+  accountRequests = new AbortController()
+  if (selected) clearSelection()
+  $('gallery').replaceChildren()
+  say('已切换账号，可生成新图片或查看最近图片')
+})
+
 async function request(path, body) {
-  const response = await fetch('/v1/' + path, {
+  const response = await fetch('./v1/' + path, {
+    signal: accountRequests.signal,
     method: body ? 'POST' : 'GET',
-    headers: { 'content-type':'application/json', 'x-session-page':$('account').value },
+    headers: { 'content-type':'application/json', 'x-session-page':sessionPage },
     body: body ? JSON.stringify(body) : undefined
   })
   const data = await response.json()
@@ -203,15 +216,18 @@ async function request(path, body) {
   return data
 }
 async function run(fn) {
-  for (const id of ['send','account','history','query','uploadRef']) $(id).disabled = true
-  try { await fn() } catch (e) { say(e.message) }
-  finally { for (const id of ['send','account','history','query','uploadRef']) $(id).disabled = false }
+  for (const id of ['send','history','query','uploadRef']) $(id).disabled = true
+  const { signal } = accountRequests
+  try { await fn() } catch (e) { if (!signal.aborted) say(e.message) }
+  finally { for (const id of ['send','history','query','uploadRef']) $(id).disabled = false }
 }
 async function poll(id, submitted) {
   if (!/^[\w-]+$/.test(id)) throw Error('任务 ID 无效')
+  const { signal } = accountRequests
   $('jobs').value = id
   for (let i=0;i<150;i++) {
     if (submitted || i) await new Promise(resolve => setTimeout(resolve,3000))
+    if (signal.aborted) return
     let job
     try { job = await request('images/jobs/' + id) }
     catch (error) {
@@ -233,14 +249,6 @@ $('history').onclick = () => run(async () => {
   for (const job of data.reverse()) if (job.images.length) render({...job,data:job.images})
   say('最近图片 · 点击图片继续操作')
 })
-$('account').onchange = () => {
-  studio.reset()
-  clearSelection()
-  form.reset()
-  $('gallery').replaceChildren()
-  $('jobs').value = ''
-  say('')
-}
 form.onsubmit = event => {
   event.preventDefault()
   run(async () => {
@@ -268,11 +276,7 @@ form.onsubmit = event => {
     await poll(id,true)
   })
 }
-run(async () => {
-  const { pages } = await request('sessionbox/pages')
-  for (const page of pages.filter(p => p.open)) $('account').add(new Option(page.name || page.id, page.id))
-  say($('account').length ? '可生成新图片或查看最近图片' : '请在 SessionBox 打开并登录 Midjourney 后刷新')
-})
+say(sessionPage ? '可生成新图片或查看最近图片' : '请在 SessionBox 打开并登录 Midjourney 后刷新')
 </script>
-<script src="/editor.js"></script>
+<script src="./editor.js"></script>
 </html>

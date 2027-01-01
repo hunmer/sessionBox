@@ -35,7 +35,8 @@ function decodeJwtPayload(token) {
 }
 
 class SessionBoxClient {
-  constructor(baseUrl, token) {
+  constructor(baseUrl, token, pageId) {
+    this.pageId = pageId
     this.baseUrl = baseUrl.replace(/\/$/, '')
     this.token = token
   }
@@ -56,7 +57,13 @@ class SessionBoxClient {
 
   async findPage() {
     const { pages } = await this.request('GET', '/api/v1/pages')
-    const page = (pages || []).find((p) => (p.url || '').includes(PAGE_HOST) || (p.currentUrl || '').includes(PAGE_HOST))
+    const page = (pages || []).find(p => (!this.pageId || p.id === this.pageId) &&
+      [p.url, p.currentUrl].some(url => {
+        try {
+          const host = new URL(url).hostname
+          return host === PAGE_HOST || host.endsWith('.' + PAGE_HOST)
+        } catch { return false }
+      }))
     if (!page) throw new Error(`未找到 ${PAGE_HOST} 页面，请先在 SessionBox 中打开并登录智谱清言`)
     return page
   }

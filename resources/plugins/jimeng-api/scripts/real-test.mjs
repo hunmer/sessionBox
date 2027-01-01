@@ -1,7 +1,7 @@
 /**
  * 真实账号实测驱动：从 SessionBox bridge 取 sessionid，调用本插件客户端（凭据实时读取，不落盘）
  * 用法: node real-test.mjs [pageId] [credit|gen|compose <url>|video]
- * pageId 省略时用第一个 jimeng 页面；也可经 HTTP 服务（19203）验证，见 demo.html
+ * pageId 省略时用第一个 jimeng 页面；也可在 SessionBox 的 HTTP 调试面板验证
  * 凭据实时读取，不打印。
  */
 import { createClient } from '../api-client.mjs';

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * liblib-api 服务：把 SessionBox 管理的 liblib.tv 账号暴露为 OpenAI 兼容 API（零依赖）
  *
@@ -18,16 +17,15 @@
  * 账号选择（SessionBox 页面 = 账号）:
  *   x-session-page 头 > Authorization: Bearer <pageId>（命中页面 id 时）> body.page_id > 自动（open 的优先）
  *
- * 环境变量: LIBLIB_PORT(19201) SESSIONBOX_API_URL(127.0.0.1:19100) SESSIONBOX_API_TOKEN
+ * 由 SessionBox 注入会话配置并挂载路由。
  */
-import { createServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { createBridgeClient } from './sessionbox.mjs';
 import { createAccountManager } from './accounts.mjs';
 import { MODELS } from '../api-client.mjs';
 import {
   createLogger, createMask, str, errPayload, parseJsonBody, parseForm,
-  createPickAccount, createRunWithAccount, createRequestHandler,
+  createPickAccount, createRunWithAccount, httpRoutes, startTestServer,
 } from '../../_shared/server-kit.mjs';
 
 const DEFAULT_MODEL = { text: 'qwen-3-vl-flash', image: 'qwen-edit', audio: 'seed-audio-1.0', video: 'MiniMax-Hailuo-o2' };
@@ -91,29 +89,21 @@ function extractText(taskResult) {
 
 const uid = () => `chatcmpl-${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
 
-export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bridgeToken = '', urls, liblibHostRe } = {}) {
+export const startServer = options => startTestServer(createRoutes, options);
+
+export function createRoutes({ bridgeUrl, bridgeToken = '', urls, liblibHostRe } = {}) {
   const bridge = createBridgeClient({ baseUrl: bridgeUrl, token: bridgeToken });
   const accounts = createAccountManager({ bridge, urls, liblibHostRe, onLog: log });
 
   const pickAccount = createPickAccount({ accounts, listPages: () => accounts.listLiblibPages() });
   const runWithAccount = createRunWithAccount({ pickAccount, accounts, log, describeEntry: (entry) => ` token=${mask(entry.creds.token)}` });
 
-  const server = createServer(createRequestHandler({
-    handle,
-    log,
-    allowHeaders: 'authorization, content-type, x-session-page, x-filename',
-  }));
-
-  async function handle(req, res, path, url, rawBody) {
-    // liblib 宽容语义：非法 JSON 静默返回 {}（区别于 dola/gemini/l0veyou 的 INVALID_JSON 400）
-    const body = parseJsonBody(req, rawBody, { strict: false });
-    const json = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
-
-    if (req.method === 'GET' && path === '/health') {
+  const routes = httpRoutes({
+    'GET /health': async ({ json }) => {
       return json(200, { status: 'ok', service: 'liblib-api', ts: Date.now() });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/models') {
+    'GET /v1/models': async ({ json }) => {
       return json(200, {
         object: 'list',
         data: ALL_MODELS.map((m) => ({
@@ -121,9 +111,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
           meta: { label: m.label, type: m.type, provider: m.provider, power: m.power },
         })),
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/pages') {
+    'GET /v1/sessionbox/pages': async ({ url, json }) => {
       const pages = await accounts.listLiblibPages();
       const out = [];
       for (const p of pages) {
@@ -133,23 +123,23 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         out.push({ id: p.id, name: p.name, url: p.url, open: !!p.open, ready, reason });
       }
       return json(200, { pages: out });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/sessionbox/refresh') {
+    'POST /v1/sessionbox/refresh': async ({ json }) => {
       for (const p of await accounts.listLiblibPages()) accounts.invalidate(p.id);
       log('凭据缓存已清空');
       return json(200, { refreshed: true });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/admin/logs') {
+    'GET /v1/admin/logs': async ({ url, json }) => {
       const lines = Math.min(Number(url.searchParams.get('lines')) || 100, 1000);
       let text = '';
       try { text = readFileSync(LOG_FILE, 'utf8'); } catch { /* 尚无日志 */ }
       const all = text ? text.trimEnd().split('\n') : [];
       return json(200, { lines: all.slice(-lines) });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/account') {
+    'GET /v1/sessionbox/account': async ({ req, json }) => {
       // 当前账号的会员/积分信息（liblib getAccount）
       const data = await runWithAccount(req, {}, (api) => api.getAccount());
       const attr = data.attr || {};
@@ -159,9 +149,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         member: { level: data.accountLevelName || null, effective: !!data.effective, endTime: data.endTime || null },
         power: { usable: attr.usablePower, total: attr.totalPower, used: attr.usedPower, concurrent: attr.taskCanSubmit },
       });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/chat/completions') {
+    'POST /v1/chat/completions': async ({ req, res, body, json }) => {
       requireModel(body, 'text');
       const { prompt, refs } = await messagesToPrompt(body.messages);
       if (!prompt) return json(400, errPayload('messages 内容为空', 'invalid_request_error'));
@@ -194,9 +184,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
         usage,
       });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/generations') {
+    'POST /v1/images/generations': async ({ req, url, body, json }) => {
       requireModel(body, 'image');
       const refs = await normalizeImageRefs([body.image, ...(body.refs || [])].filter(Boolean), req);
       const result = await runWithAccount(req, body, (api) => (async () => {
@@ -215,9 +205,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(200, { created: Math.floor(Date.now() / 1000), data: encoded.map((b64) => ({ b64_json: b64 })) });
       }
       return json(200, { created: Math.floor(Date.now() / 1000), data: images.map((img) => ({ url: img.previewPath || img.url })) });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/edits') {
+    'POST /v1/images/edits': async ({ req, url, rawBody, json }) => {
       // OpenAI images/edits: multipart/form-data（image 文件 + prompt），mask 忽略（liblib 无对应参数）
       const form = await parseForm(req, rawBody);
       const body2 = { model: str(form.get('model')), size: str(form.get('size')), n: form.get('n') || 1, prompt: str(form.get('prompt')) };
@@ -253,9 +243,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(200, { created: Math.floor(Date.now() / 1000), data: encoded.map((b64) => ({ b64_json: b64 })) });
       }
       return json(200, { created: Math.floor(Date.now() / 1000), data: images.map((img) => ({ url: img.previewPath || img.url })) });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/audio/generations') {
+    'POST /v1/audio/generations': async ({ req, url, body, json }) => {
       requireModel(body, 'audio');
       const result = await runWithAccount(req, body, (api) => (async () => {
         const task = await api.createAudioGeneration({
@@ -266,9 +256,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return api.waitForTask(task.taskId, { timeoutMs: 300000 });
       })());
       return json(200, { created: Math.floor(Date.now() / 1000), data: (result.audios || []).map((a) => ({ url: a.previewPath || a.url })) });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/audio/speech') {
+    'POST /v1/audio/speech': async ({ req, res, url, body }) => {
       requireModel(body, 'audio');
       const audioUrl = await runWithAccount(req, body, (api) => (async () => {
         const task = await api.createAudioGeneration({ prompt: body.input || '', model: body.model, scene: body.scene || 'Music' });
@@ -281,9 +271,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       res.writeHead(200, { 'content-type': 'audio/wav' });
       res.end(buf);
       return;
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/video/generations') {
+    'POST /v1/video/generations': async ({ req, url, body, json }) => {
       requireModel(body, 'video');
       const refs = await normalizeImageRefs([body.image, ...(body.refs || [])].filter(Boolean), req);
       const result = await runWithAccount(req, body, (api) => (async () => {
@@ -296,23 +286,26 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return api.waitForTask(task.taskId, { timeoutMs: 900000, intervalMs: 8000 });
       })());
       return json(200, { created: Math.floor(Date.now() / 1000), data: (result.videos || []).map((v) => ({ url: v.previewPath || v.url })) });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/files') {
+    'POST /v1/files': async ({ req, url, rawBody, body, json }) => {
       const { filename, buffer } = parseFileBody(req, url, body, rawBody);
       const out = await runWithAccount(req, body, (api) => api.uploadFile({ buffer, filename }));
       return json(200, { filename, url: out.cdnUrl });
-    }
+    },
 
-    const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
-    if (req.method === 'GET' && taskMatch) {
+    'GET /v1/tasks/:id': async ({ req, path, json }) => {
+      const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
+      if (!taskMatch) return json(404, { error: '无效 ID' });
       const data = await runWithAccount(req, {}, (api) => api.getProgress([decodeURIComponent(taskMatch[1])]));
       return json(200, data);
-    }
+    },
+  }, {
+    log,
+    allowHeaders: 'authorization, content-type, x-session-page, x-filename',
+    strict: false,
+  });
 
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(errPayload(`未知路由 ${req.method} ${path}`, 'not_found')));
-  }
 
   function requireModel(body, type) {
     if (!body.model) body.model = DEFAULT_MODEL[type];
@@ -347,15 +340,8 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
     return out;
   }
 
-  await new Promise((r) => server.listen(port, host, r));
-  log(`liblib-api 服务已启动 ${host}:${server.address().port} bridge=${bridgeUrl}`);
-  return {
-    server,
-    port: server.address().port,
-    close: () => new Promise((r) => server.close(r)),
-  };
+  return routes;
 }
-
 function parseFileBody(req, url, body, rawBody) {
   if (body.content_base64) {
     return { filename: body.filename || 'upload.bin', buffer: Buffer.from(body.content_base64, 'base64') };
@@ -366,15 +352,4 @@ function parseFileBody(req, url, body, rawBody) {
   const filename = body.filename || req.headers['x-filename'] || url.searchParams.get('filename') || 'upload.bin';
   if (!rawBody.length) throw Object.assign(new Error('请求体为空'), { code: 'EMPTY_BODY', status: 400 });
   return { filename, buffer: rawBody };
-}
-
-// ---------- main ----------
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
-  const bridgeUrl = process.env.SESSIONBOX_API_URL || 'http://127.0.0.1:19100';
-  const port = Number(process.env.LIBLIB_PORT || 19201);
-  const urls = process.env.LIBLIB_API_URLS ? JSON.parse(process.env.LIBLIB_API_URLS) : undefined;
-  startServer({ port, bridgeUrl, bridgeToken: process.env.SESSIONBOX_API_TOKEN || '', urls })
-    .then(({ port: actual }) => console.log(`liblib-api listening on http://127.0.0.1:${actual}`))
-    .catch((err) => { console.error(err); process.exit(1); });
 }

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * dola-api 服务：把 SessionBox 管理的 dola.com 账号暴露为 OpenAI 兼容 API（零依赖）
  *
@@ -15,16 +14,14 @@
  * 账号选择（SessionBox 页面 = 账号）:
  *   x-session-page 头 > Authorization: Bearer <pageId>（命中页面 id 时）> body.page_id > 自动（open 的优先）
  *
- * 环境变量: DOLA_PORT(19204) SESSIONBOX_API_URL(127.0.0.1:19100) SESSIONBOX_API_TOKEN
+ * 由 SessionBox 注入会话配置并挂载路由。
  */
-import { createServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
 import { createBridgeClient } from './sessionbox.mjs';
 import { createAccountManager } from './accounts.mjs';
 import { MODELS, messagesToPrompt, IMAGE_RATIOS } from '../api-client.mjs';
 import {
   createLogger, createMask, errPayload, parseJsonBody,
-  createPickAccount, createRunWithAccount, createRequestHandler,
+  createPickAccount, createRunWithAccount, httpRoutes, startTestServer,
 } from '../../_shared/server-kit.mjs';
 
 const DEFAULT_MODEL = 'dola';
@@ -33,29 +30,21 @@ const LOG_FILE = new URL('./service.log', import.meta.url);
 const log = createLogger({ prefix: 'DOLA_API', logFile: LOG_FILE });
 const mask = createMask(8);
 
-export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bridgeToken = '' } = {}) {
+export const startServer = options => startTestServer(createRoutes, options);
+
+export function createRoutes({ bridgeUrl, bridgeToken = '' } = {}) {
   const bridge = createBridgeClient({ baseUrl: bridgeUrl, token: bridgeToken });
   const accounts = createAccountManager({ bridge, onLog: log });
 
   const pickAccount = createPickAccount({ accounts, listPages: () => accounts.listDolaPages() });
   const runWithAccount = createRunWithAccount({ pickAccount, accounts, log });
 
-  const server = createServer(createRequestHandler({
-    handle,
-    log,
-    allowHeaders: 'authorization, content-type, x-session-page',
-    withCause: true,
-  }));
-
-  async function handle(req, res, path, url, rawBody) {
-    const body = parseJsonBody(req, rawBody);
-    const json = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
-
-    if (req.method === 'GET' && path === '/health') {
+  const routes = httpRoutes({
+    'GET /health': async ({ json }) => {
       return json(200, { status: 'ok', service: 'dola-api', ts: Date.now() });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/models') {
+    'GET /v1/models': async ({ json }) => {
       return json(200, {
         object: 'list',
         data: ALL_MODELS.map((m) => ({
@@ -63,9 +52,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
           meta: { label: m.label, need_deep_think: m.needDeepThink, kind: m.kind || 'chat', ...(m.kind === 'image' ? { ratios: IMAGE_RATIOS } : {}) },
         })),
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/pages') {
+    'GET /v1/sessionbox/pages': async ({ url, json }) => {
       const pages = await accounts.listDolaPages();
       const out = [];
       for (const p of pages) {
@@ -75,15 +64,15 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         out.push({ id: p.id, name: p.name, url: p.url, open: !!p.open, ready, reason });
       }
       return json(200, { pages: out });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/sessionbox/refresh') {
+    'POST /v1/sessionbox/refresh': async ({ json }) => {
       for (const p of await accounts.listDolaPages()) accounts.invalidate(p.id);
       log('账号缓存已清空');
       return json(200, { refreshed: true });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/chat/completions') {
+    'POST /v1/chat/completions': async ({ req, res, body, json }) => {
       const messages = Array.isArray(body.messages) ? body.messages : [];
       if (!messages.length) return json(400, errPayload('messages 不能为空', 'invalid_request_error'));
       const model = ALL_MODELS.find((m) => m.id === body.model) || ALL_MODELS.find((m) => m.id === DEFAULT_MODEL);
@@ -147,9 +136,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       res.write('data: [DONE]\n\n');
       res.end();
       return;
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/generations') {
+    'POST /v1/images/generations': async ({ req, res, url, body, json }) => {
       if (!body.prompt) return json(400, errPayload('prompt 不能为空', 'invalid_request_error'));
       const ratio = toRatio(body.size || body.ratio || body.aspect_ratio);
       const n = Math.max(1, Math.min(Number(body.n) || 1, 4));
@@ -171,9 +160,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         data: picked.map((img) => ({ url: img.url, thumb: img.thumb, revised_prompt: undefined })),
         dola: { conversation_id: result.conversationId, images: picked },
       });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/videos/generations') {
+    'POST /v1/videos/generations': async ({ req, url, body, json }) => {
       if (!body.prompt) return json(400, errPayload('prompt 不能为空', 'invalid_request_error'));
       const timeoutMs = Math.min(Number(body.timeout_ms) || 600_000, 1_200_000);
       const result = await runWithAccount(req, body, (api) => api.generateVideo({
@@ -193,9 +182,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         }],
         dola: { conversation_id: result.conversationId, vid: result.video.vid, submit_text: result.text },
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/videos/status') {
+    'GET /v1/videos/status': async ({ req, url, json }) => {
       const conversationId = url.searchParams.get('conversation_id') || '';
       if (!conversationId) return json(400, errPayload('缺少 conversation_id 参数', 'invalid_request_error'));
       const data = await runWithAccount(req, {}, (api) => api.pollCreations(conversationId));
@@ -207,21 +196,15 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         video: done ? done.video : (videos[0]?.video || null),
         latest_text: data.latestText,
       });
-    }
+    },
+  }, {
+    log,
+    allowHeaders: 'authorization, content-type, x-session-page',
+    withCause: true,
+  });
 
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(errPayload(`未知路由 ${req.method} ${path}`, 'not_found')));
-  }
-
-  await new Promise((r) => server.listen(port, host, r));
-  log(`dola-api 服务已启动 ${host}:${server.address().port} bridge=${bridgeUrl}`);
-  return {
-    server,
-    port: server.address().port,
-    close: () => new Promise((r) => server.close(r)),
-  };
+  return routes;
 }
-
 /** OpenAI size（1024x1024 等）或原生比例（16:9）→ dola 支持的比例（就近匹配） */
 function toRatio(size) {
   if (!size) return '1:1';
@@ -237,14 +220,4 @@ function toRatio(size) {
     if (diff < bestDiff) { bestDiff = diff; best = r; }
   }
   return best;
-}
-
-// ---------- main ----------
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
-  const bridgeUrl = process.env.SESSIONBOX_API_URL || 'http://127.0.0.1:19100';
-  const port = Number(process.env.DOLA_PORT || 19204);
-  startServer({ port, bridgeUrl, bridgeToken: process.env.SESSIONBOX_API_TOKEN || '' })
-    .then(({ port: actual }) => console.log(`dola-api listening on http://127.0.0.1:${actual}`))
-    .catch((err) => { console.error(err); process.exit(1); });
 }

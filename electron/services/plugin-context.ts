@@ -29,6 +29,7 @@ export function createPluginContext(
   // 追踪所有通过 context.events 注册的监听器，卸载时逐一移除
   const registeredHandlers: Array<{ event: string; handler: (...args: any[]) => void }> = []
 
+  let mounted = false
   const context: PluginContext = {
     session: sessionService,
     sessionServer: {
@@ -42,8 +43,49 @@ export function createPluginContext(
         if (sessionServerUsers.delete(context) && sessionServerUsers.size === 0) stopSessionApiServer()
       }
     },
+    http: {
+      route(method, path, handler, info) {
+        const verb = method.toUpperCase()
+        pluginGateway.route(pluginInfo.id, verb, path, (req, res, params) => {
+          const start = Date.now()
+          res.once('finish', () => {
+            const level = res.statusCode >= 500 ? 'ERROR' : res.statusCode >= 400 ? 'WARN' : 'INFO'
+            log(level, `${verb} ${path} → ${res.statusCode} · ${Date.now() - start} ms`, [])
+          })
+          return handler(req, res, params)
+        }, info)
+        if (!mounted) context.sessionServer.start()
+        mounted = true
+      },
+      mount(factory) {
+        const { port, token } = getSessionApiSettings()
+        const bridgeUrl = `http://127.0.0.1:${port}`
+        const serviceUrl = bridgeUrl + '/api/' + pluginInfo.id.replace(/^sessionbox\./, '')
+        const routes = factory({ bridgeUrl, bridgeToken: token, serviceUrl })
+        try {
+          for (const [key, entry] of Object.entries(routes)) {
+            const [method, path] = key.split(' ')
+            if (typeof entry === 'function') context.http.route(method, path, entry)
+            else {
+              const { handler, ...info } = entry
+              context.http.route(method, path, handler, info)
+            }
+          }
+          context.logger.info(`HTTP 路由已注册 ${serviceUrl} 共 ${Object.keys(routes).length} 条`)
+        } catch (error) {
+          context.http.stop()
+          throw error
+        }
+      },
+      stop() {
+        if (!mounted) return
+        mounted = false
+        context.gateway.unregister()
+        context.sessionServer.stop()
+      }
+    },
     gateway: {
-      register: (port: number) => pluginGateway.register(pluginInfo.id, port),
+      register: port => pluginGateway.register(pluginInfo.id, port),
       unregister: () => pluginGateway.unregister(pluginInfo.id)
     },
     events: {
@@ -99,6 +141,7 @@ export function createPluginContext(
   }
 
   const cleanupEvents = () => {
+    context.http.stop()
     context.sessionServer.stop()
     for (const { event, handler } of registeredHandlers) {
       eventBus.off(event, handler)

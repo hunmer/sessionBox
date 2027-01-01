@@ -1,7 +1,17 @@
 import { ipcMain, dialog } from 'electron'
 import { pluginManager } from '../services/plugin-manager'
+import { syncPluginAccount, showPluginMenu, followWindowLog } from '../services/plugin-windows'
+import { registerHttpDebug } from './plugin-http-debug'
 
 export function registerPluginIpcHandlers(): void {
+  const openDebug = registerHttpDebug(async id => (await pluginManager.account(id))?.value)
+  ipcMain.handle('plugin:account', async ({ sender }, pluginId: string, choice?: string) => {
+    const account = await pluginManager.account(pluginId, choice)
+    if (!sender.isDestroyed()) syncPluginAccount(sender, pluginId, account)
+    return account
+  })
+  ipcMain.handle('plugin:menu', event => showPluginMenu(event.sender))
+  ipcMain.handle('plugin:follow-log', event => followWindowLog(event.sender))
   ipcMain.handle('plugin:list', () => {
     return pluginManager.list()
   })
@@ -58,6 +68,6 @@ export function registerPluginIpcHandlers(): void {
   ipcMain.handle('plugin:uninstall', async (_e, pluginId: string) => {
     return pluginManager.uninstallPlugin(pluginId)
   })
-  ipcMain.handle('plugin:open-default', (_e, pluginId: string) => pluginManager.openDefault(pluginId))
+  ipcMain.handle('plugin:open-default', (_e, pluginId: string, workbench?: boolean) => pluginManager.openDefault(pluginId, openDebug, workbench))
   ipcMain.handle('plugin:open-log', (_e, pluginId: string) => pluginManager.openPluginLog(pluginId))
 }

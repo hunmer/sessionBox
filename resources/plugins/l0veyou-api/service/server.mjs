@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * l0veyou-api 服务：把 SessionBox 管理的 l0veyou.com 账号暴露为 OpenAI 兼容 API（零依赖）
  *
@@ -16,16 +15,14 @@
  * 账号选择（SessionBox 页面 = 账号）:
  *   x-session-page 头 > Authorization: Bearer <pageId>（命中页面 id 时）> body.page_id > 自动（open 的优先）
  *
- * 环境变量: LOVEYOU_PORT(19202) SESSIONBOX_API_URL(127.0.0.1:19100) SESSIONBOX_API_TOKEN
+ * 由 SessionBox 注入会话配置并挂载路由。
  */
-import { createServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
 import { createBridgeClient } from './sessionbox.mjs';
 import { createAccountManager } from './accounts.mjs';
 import { MODELS, ASPECT_RATIOS } from '../api-client.mjs';
 import {
   createLogger, createMask, str, errPayload, toErrorResponse, parseJsonBody, parseForm,
-  createPickAccount, createRunWithAccount, createRequestHandler,
+  createPickAccount, createRunWithAccount, httpRoutes, startTestServer,
 } from '../../_shared/server-kit.mjs';
 
 const DEFAULT_MODEL = 'gpt-image-2';
@@ -62,28 +59,21 @@ async function toDataUrl(url) {
   return `data:${res.headers.get('content-type')?.split(';')[0] || 'image/png'};base64,${buf.toString('base64')}`;
 }
 
-export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bridgeToken = '', baseUrl, pollIntervalMs = 3000 } = {}) {
+export const startServer = options => startTestServer(createRoutes, options);
+
+export function createRoutes({ bridgeUrl, bridgeToken = '', baseUrl, pollIntervalMs = 3000 } = {}) {
   const bridge = createBridgeClient({ baseUrl: bridgeUrl, token: bridgeToken });
   const accounts = createAccountManager({ bridge, baseUrl, onLog: log });
 
   const pickAccount = createPickAccount({ accounts, listPages: () => accounts.listL0veyouPages() });
   const runWithAccount = createRunWithAccount({ pickAccount, accounts, log, describeEntry: (entry) => ` token=${mask(entry.creds.token)}` });
 
-  const server = createServer(createRequestHandler({
-    handle,
-    log,
-    allowHeaders: 'authorization, content-type, x-session-page, x-filename',
-  }));
-
-  async function handle(req, res, path, url, rawBody) {
-    const body = parseJsonBody(req, rawBody);
-    const json = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
-
-    if (req.method === 'GET' && path === '/health') {
+  const routes = httpRoutes({
+    'GET /health': async ({ json }) => {
       return json(200, { status: 'ok', service: 'l0veyou-api', ts: Date.now() });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/models') {
+    'GET /v1/models': async ({ json }) => {
       return json(200, {
         object: 'list',
         data: ALL_MODELS.map((m) => ({
@@ -91,9 +81,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
           meta: { label: m.label, maxRefs: m.maxRefs, maxNum: m.maxNum, aspect_ratios: ASPECT_RATIOS },
         })),
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/pages') {
+    'GET /v1/sessionbox/pages': async ({ url, json }) => {
       const pages = await accounts.listL0veyouPages();
       const out = [];
       for (const p of pages) {
@@ -103,38 +93,39 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         out.push({ id: p.id, name: p.name, url: p.url, open: !!p.open, ready, reason });
       }
       return json(200, { pages: out });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/sessionbox/refresh') {
+    'POST /v1/sessionbox/refresh': async ({ json }) => {
       for (const p of await accounts.listL0veyouPages()) accounts.invalidate(p.id);
       log('凭据缓存已清空');
       return json(200, { refreshed: true });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/account') {
+    'GET /v1/sessionbox/account': async ({ req, json }) => {
       const data = await runWithAccount(req, {}, (api) => api.getMe());
       return json(200, {
         userId: data.id, email: data.email, role: data.role, status: data.status,
         balance: data.balance, frozen_balance: data.frozen_balance,
         concurrency: data.concurrency, multi_reference_enabled: data.multi_reference_enabled,
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/tasks') {
+    'GET /v1/tasks': async ({ req, url, json }) => {
       const tasks = await runWithAccount(req, {}, (api) => api.listTasks());
       // 上游返回乱序（实测同一响应内 created_at 无序），先按时间倒序再截断
       const sorted = [...tasks].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
       const limit = Number(url.searchParams.get('limit')) || 10;
       return json(200, { total: tasks.length, data: sorted.slice(0, limit) });
-    }
+    },
 
-    const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
-    if (req.method === 'GET' && taskMatch) {
+    'GET /v1/tasks/:id': async ({ req, path, json }) => {
+      const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
+      if (!taskMatch) return json(404, { error: '无效 ID' });
       const data = await runWithAccount(req, {}, (api) => api.getTask(decodeURIComponent(taskMatch[1])));
       return json(200, data);
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/generations') {
+    'POST /v1/images/generations': async ({ req, url, body, json }) => {
       requireModel(body);
       const model = ALL_MODELS.find((m) => m.id === body.model);
       const num = Math.min(Number(body.n) || Number(body.num) || 1, model.maxNum);
@@ -163,9 +154,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(200, { created: Math.floor(Date.now() / 1000), data: encoded.map((b64) => ({ b64_json: b64 })) });
       }
       return json(200, { created: Math.floor(Date.now() / 1000), data: imageUrls.map((u) => ({ url: u })) });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/edits') {
+    'POST /v1/images/edits': async ({ req, url, rawBody, json }) => {
       // OpenAI images/edits: multipart/form-data（image 文件 + prompt），mask 忽略（上游未暴露局部重绘）
       const form = await parseForm(req, rawBody);
       const body2 = { model: str(form.get('model')), prompt: str(form.get('prompt')) };
@@ -198,11 +189,12 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(200, { created: Math.floor(Date.now() / 1000), data: encoded.map((b64) => ({ b64_json: b64 })) });
       }
       return json(200, { created: Math.floor(Date.now() / 1000), data: imageUrls.map((u) => ({ url: u })) });
-    }
+    },
+  }, {
+    log,
+    allowHeaders: 'authorization, content-type, x-session-page, x-filename',
+  });
 
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(errPayload(`未知路由 ${req.method} ${path}`, 'not_found')));
-  }
 
   function requireModel(body) {
     if (!body.model) body.model = DEFAULT_MODEL;
@@ -215,21 +207,5 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
     }
   }
 
-  await new Promise((r) => server.listen(port, host, r));
-  log(`l0veyou-api 服务已启动 ${host}:${server.address().port} bridge=${bridgeUrl}`);
-  return {
-    server,
-    port: server.address().port,
-    close: () => new Promise((r) => server.close(r)),
-  };
-}
-
-// ---------- main ----------
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
-  const bridgeUrl = process.env.SESSIONBOX_API_URL || 'http://127.0.0.1:19100';
-  const port = Number(process.env.LOVEYOU_PORT || 19202);
-  startServer({ port, bridgeUrl, bridgeToken: process.env.SESSIONBOX_API_TOKEN || '', baseUrl: process.env.LOVEYOU_API_BASE })
-    .then(({ port: actual }) => console.log(`l0veyou-api listening on http://127.0.0.1:${actual}`))
-    .catch((err) => { console.error(err); process.exit(1); });
+  return routes;
 }

@@ -112,3 +112,34 @@ test('代理: SSE 流式响应按序透传；上游不可达返回 502', async (
   assert.match(err.error, /dead-api.*不可达/)
   assert.ok(err.hint)
 })
+
+test('调试目录只展示注册插件，调试路径不能跨插件或访问会话接口', () => {
+  const gw = createPluginGateway()
+  gw.route('sessionbox.dola-api', 'GET', '/health', () => {})
+  assert.deepEqual(gw.list()[0].routes, ['GET /health'])
+  assert.equal(gw.debugPath('sessionbox.dola-api', '/health?q=1'), '/api/dola-api/health?q=1')
+  for (const path of ['/../v1/pages', '/%2e%2e/other', '//example.com', 'https://example.com']) {
+    assert.throws(() => gw.debugPath('sessionbox.dola-api', path))
+  }
+  gw.unregister('sessionbox.dola-api')
+  assert.throws(() => gw.debugPath('sessionbox.dola-api', '/health'))
+})
+
+test('宿主直接分发插件路由，保留参数、请求流和响应流，目录随注销清空', async t => {
+  const gw = createPluginGateway()
+  gw.route('sessionbox.local', 'POST', '/echo/:id', async (req, res, params) => {
+    res.write(params.id + ' ' + req.url + ' ')
+    for await (const chunk of req) res.write(chunk)
+    res.end()
+  })
+  const { server, base } = await startGatewayServer(gw)
+  t.after(() => server.close())
+  assert.deepEqual(gw.list()[0].routes, ['POST /echo/:id'])
+  assert.equal(gw.list()[0].port, undefined)
+  const url = base + '/api/local/echo/42?a=1'
+  assert.equal(await (await fetch(url, { method: 'POST', body: 'ok' })).text(), '42 /echo/42?a=1 ok')
+  assert.equal((await fetch(url)).status, 404)
+  assert.equal((await fetch(url, { method: 'OPTIONS' })).status, 204)
+  gw.unregister('sessionbox.local')
+  assert.deepEqual(gw.list(), [])
+})

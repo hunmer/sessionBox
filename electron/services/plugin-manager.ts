@@ -2,12 +2,15 @@ import { join, basename, resolve } from 'path'
 import { pathToFileURL } from 'node:url'
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { app, BrowserWindow, shell, dialog } from 'electron'
-import { getSessionApiSettings, getCustomPluginsDir, setCustomPluginsDir } from './store'
+import { resolveAccount } from './plugin-accounts'
+import { webviewManager } from './webview-manager'
+import { listPages, getSessionApiSettings, getCustomPluginsDir, setCustomPluginsDir } from './store'
 import AdmZip from 'adm-zip'
 import { pluginEventBus } from './plugin-event-bus'
 import { PluginStorage } from './plugin-storage'
 import { createPluginContext } from './plugin-context'
 import { pluginGateway } from './plugin-gateway'
+import { openLogWindow, openPluginShell } from './plugin-windows'
 import { ensurePluginLog } from './plugin-log'
 import type { PluginInfo, PluginMeta, PluginInstance } from './plugin-types'
 
@@ -260,21 +263,32 @@ class PluginManager {
     }))
   }
 
-  openDefault(pluginId: string): void {
+  async account(pluginId: string, choice?: string) {
+    const instance = this.plugins.get(pluginId)
+    const hosts = instance?.module.accountHosts
+    if (!instance || !hosts?.length) return null
+    return resolveAccount(instance.storage, hosts, !!instance.module.accountTab,
+      listPages(), webviewManager.listOpenPageViews(), choice)
+  }
+
+  openDefault(pluginId: string, openDebug: (id: string) => Promise<void>, workbench = false): Promise<void> | void {
     const instance = this.plugins.get(pluginId)
     const behavior = instance?.info.defaultBehavior
-    if (!instance || !behavior || behavior.type !== 'browserWindow') return
+    if (!instance || !behavior) return
+    if (behavior.type === 'httpDebug' && !workbench) return openDebug(pluginId)
+    const entry = behavior.type === 'httpDebug' ? behavior.workbench : behavior.url
+    if (!entry) return
     const config = getSessionApiSettings()
-    const baseUrl = behavior.url.startsWith('file://PLUGIN_DIR/')
-      ? pathToFileURL(join(instance.dir, behavior.url.slice('file://PLUGIN_DIR/'.length))).toString()
-      : behavior.url.replace('PLUGIN_DIR', instance.dir.replace(/\\/g, '/'))
+    const baseUrl = entry.startsWith('file://PLUGIN_DIR/')
+      ? pathToFileURL(join(instance.dir, entry.slice('file://PLUGIN_DIR/'.length))).toString()
+      : entry.replace('PLUGIN_DIR', instance.dir.replace(/\\/g, '/'))
     const separator = baseUrl.includes('?') ? '&' : '?'
-    // 统一网关地址（/api/{短插件id}/**），端口由插件 activate 时注册，无需在此维护映射
+    // 统一网关地址（/api/{短插件id}/**），插件页面使用相对路径访问自己的路由
     const serviceUrl = `http://127.0.0.1:${config.port}/api/${pluginId.replace(/^sessionbox\./, '')}`
-    const url = `${baseUrl}${separator}api=${encodeURIComponent(`http://127.0.0.1:${config.port}`)}&service=${encodeURIComponent(serviceUrl)}&token=${encodeURIComponent(config.token)}`
-    const win = new BrowserWindow({ width: 1280, height: 860, show: false, autoHideMenuBar: true, title: instance.info.name, webPreferences: { sandbox: false } })
-    void win.loadURL(url)
-    win.once('ready-to-show', () => win.show())
+    const url = baseUrl === 'PLUGIN_SERVICE/' ? serviceUrl + '/' : `${baseUrl}${separator}api=${encodeURIComponent(`http://127.0.0.1:${config.port}`)}&service=${encodeURIComponent(serviceUrl)}&token=${encodeURIComponent(config.token)}`
+    return openPluginShell(instance.info, url,
+      () => { void openDebug(pluginId).catch(error => instance.context.logger.error('打开 HTTP 调试失败', error)) },
+      () => { void this.openPluginLog(pluginId) })
   }
 
   private getIconPath(instance: PluginInstance): string {
@@ -411,10 +425,10 @@ class PluginManager {
   }
 
   async openPluginLog(pluginId: string): Promise<{ success: boolean; error?: string }> {
-    if (!this.plugins.has(pluginId)) return { success: false, error: '插件未找到' }
+    const instance = this.plugins.get(pluginId)
+    if (!instance) return { success: false, error: '插件未找到' }
     try {
-      const error = await shell.openPath(ensurePluginLog(this.userDataPath, pluginId))
-      if (error) return { success: false, error }
+      await openLogWindow(instance.info, this.userDataPath)
       return { success: true }
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }

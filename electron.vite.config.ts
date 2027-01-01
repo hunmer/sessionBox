@@ -87,6 +87,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'preload/index.ts'),
           'user-agent': resolve(__dirname, 'preload/user-agent.ts'),
+          'plugin-account-preload': resolve(__dirname, 'preload/plugin-account.ts'),
           'floating-ball-preload': resolve(__dirname, 'electron/floating-ball-preload.ts')
         }
       }

@@ -6,5 +6,5 @@
   "author": { "name": "SessionBox" },
   "tags": ["抖音", "API", "数据分析"],
   "hasView": false,
-  "defaultBehavior": { "type": "browserWindow", "url": "http://127.0.0.1:19208/" }
+  "defaultBehavior": { "type": "browserWindow", "url": "PLUGIN_SERVICE/" }
 }

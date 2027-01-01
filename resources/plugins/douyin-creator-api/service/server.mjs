@@ -1,10 +1,8 @@
 import http from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { pathToFileURL } from 'node:url'
 import { collect } from './collector.mjs'
 import { Failure } from './sessionbox.mjs'
 
-const port = 19208
 const ttl = 15*60*1000
 const invalid = () => { throw new Failure('参数无效，请检查接口说明',400) }
 function allow(obj, names) {
@@ -51,7 +49,7 @@ function query(path, params) {
 }
 
 const safe = error => error instanceof Failure ? error : new Failure('数据结构异常或服务执行失败')
-export function createServer({run=collect,token=process.env.DOUYIN_CREATOR_API_TOKEN} = {}) {
+function createHandler({run=collect,token=process.env.DOUYIN_CREATOR_API_TOKEN} = {}) {
   const jobs = new Map()
   let busy = false
   async function execute(opts, job) {
@@ -76,7 +74,7 @@ export function createServer({run=collect,token=process.env.DOUYIN_CREATOR_API_T
       if (job) setTimeout(() => jobs.delete(job.id),ttl).unref()
     }
   }
-  return http.createServer(async (req,res) => {
+  return (async (req,res) => {
     const send = (status,data,type='application/json') => {
       res.writeHead(status,{'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store',
         'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"})
@@ -117,6 +115,17 @@ export function createServer({run=collect,token=process.env.DOUYIN_CREATOR_API_T
   })
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  createServer().listen(port,'127.0.0.1',() => console.info('douyin-creator-api listening 127.0.0.1:'+port))
+// 供原有独立集成测试使用。
+export function createServer(options) {
+  return http.createServer(createHandler(options))
+}
+
+export function createRoutes() {
+  const handle = createHandler()
+  return Object.fromEntries([
+    'GET /health', 'GET /v1/accounts', 'GET /v1/account', 'GET /v1/overview', 'GET /v1/trends',
+    'GET /v1/benchmark', 'GET /v1/fans/profile', 'GET /v1/posts', 'GET /v1/posts/:id',
+    ...['traffic', 'retention', 'audience', 'keywords'].map(key => 'GET /v1/posts/:id/' + key),
+    'GET /v1/jobs/:id', 'POST /v1/collect', 'GET /', 'GET /demo.html', 'GET /demo.js'
+  ].map(key => [key, handle]))
 }

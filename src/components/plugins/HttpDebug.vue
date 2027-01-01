@@ -1,0 +1,404 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import type { PluginAccountState, HttpParam, RouteInfo } from '../../../shared/plugin-http'
+import { linkedValues, visible } from '@/lib/http-workflow'
+import { useHttpWorkflow, type FormAction } from './useHttpWorkflow'
+import HttpImageField from './HttpImageField.vue'
+import HttpResponse from './HttpResponse.vue'
+import HttpAccountDetails from './HttpAccountDetails.vue'
+import PluginAccount from './PluginAccount.vue'
+import HttpSelect from './HttpSelect.vue'
+import HttpField from './HttpField.vue'
+import { buildRequest, initialValues, locationOf } from '@/lib/http-form'
+import { Button } from '@/components/ui/button'
+import { RefreshCw, Send } from 'lucide-vue-next'
+
+const api = window.api.plugin
+const plugins = ref<Awaited<ReturnType<typeof api.httpList>>>([])
+const id = ref(new URLSearchParams(location.search).get('pluginId') || '')
+const plugin = computed(() => plugins.value.find(item => item.pluginId === id.value))
+const method = ref('GET')
+const path = ref('/')
+const headers = ref('{}')
+const body = ref('')
+const canSendBody = computed(() => !['GET', 'HEAD'].includes(method.value))
+const pending = ref(false)
+const error = ref('')
+const response = ref<Awaited<ReturnType<typeof api.httpSend>>>()
+const elapsed = ref(0)
+const accountRevision = ref(0)
+const stream = ref('')
+const custom = ref(false)
+const requestId = ref(0)
+let buffer = ''
+let frame = 0
+function clearResponse() {
+  workflow.clear()
+  requestId.value++
+  response.value = undefined
+  stream.value = buffer = ''
+  cancelAnimationFrame(frame)
+  frame = 0
+}
+
+function format(text: string) {
+  try { return JSON.stringify(JSON.parse(text), null, 2) } catch { return text }
+}
+
+const selected = ref('')
+const pageTools = computed((): Record<string, RouteInfo> => {
+  const site = plugin.value?.pageSite
+  if (!site) return {}
+  return {
+    'GET /cookies': { description: '查看站点 Cookie', params: [] },
+    'POST /open': { description: '打开站点页面', params: [{ name: 'url', type: 'string', required: true, default: 'https://' + site + '/chat/' }] },
+    'POST /execute': { description: '执行页面脚本', params: [{ name: 'code', type: 'string', required: true, default: 'document.title' }] }
+  }
+})
+const pageTool = ref(false)
+const info = computed(() => pageTool.value ? pageTools.value[selected.value] : plugin.value?.metadata[selected.value])
+const forms = computed(() => plugin.value?.routes.filter(route => plugin.value?.metadata[route]?.form) || [])
+const form = computed(() => custom.value ? info.value?.form : undefined)
+const fields = computed(() => info.value?.params || [])
+const groups = computed(() => form.value?.groups.map(group => ({
+  ...group, indices: group.fields.map(name => fields.value.findIndex(f => f.name === name)).filter(i => i >= 0)
+})))
+const values = ref<any[]>([])
+const current = ref<PluginAccountState | null>()
+const account = computed(() => current.value?.value || values.value[fields.value.findIndex(f => f.options?.source === 'pages')] || '')
+function managed(field: HttpParam) {
+  return !!current.value && (current.value.tab ? field.name === 'tabId' : field.options?.source === 'pages')
+}
+const requestValues = computed(() => {
+  const input = form.value ? linkedValues(form.value, fields.value, values.value) : values.value
+  return fields.value.map((field, i) => managed(field) ? account.value : input[i])
+})
+function changeAccount(state: PluginAccountState | null) {
+  if (current.value?.value !== state?.value) {
+    if (pending.value) void api.httpCancel()
+    clearResponse()
+    sentPath.value = ''
+    error.value = ''
+  }
+  current.value = state
+}
+const authorization = computed(() => values.value[fields.value.findIndex(f => f.name.toLowerCase() === 'authorization')] || '')
+const workflow = useHttpWorkflow(() => ({
+  pluginId: id.value, route: selected.value, page: account.value, form: form.value,
+  routes: plugin.value?.routes || [], authorization: authorization.value
+}))
+const { history, progress, uploading, seconds } = workflow
+const statusNames: Record<string, string> = {
+  submitted: '已提交', queued: '排队中', pending: '等待中', running: '生成中', processing: '处理中',
+  completed: '已完成', failed: '失败', error: '失败', cancelled: '已取消'
+}
+function cancel() {
+  workflow.stop()
+  void api.httpCancel()
+}
+const formMode = ref(false)
+const revision = ref(0)
+const sentPath = ref('')
+
+function reset(example = false) {
+  const next = initialValues(fields.value, example)
+  if (example) fields.value.forEach((field, i) => {
+    if (field.options || field.name.toLowerCase() === 'authorization') next[i] = values.value[i]
+  })
+  values.value = next
+  revision.value++
+  sentPath.value = ''
+  error.value = ''
+}
+
+function select(route = '', business = false, tool = false) {
+  if (route && route === selected.value && !tool && !pageTool.value && formMode.value && info.value?.form) {
+    custom.value = business
+    return
+  }
+  custom.value = business
+  pageTool.value = tool
+  selected.value = route
+  const [verb, endpoint] = (route || 'GET /').split(' ')
+  method.value = verb
+  path.value = endpoint
+  formMode.value = !!info.value
+  reset()
+  body.value = canSendBody.value ? '{}' : ''
+  headers.value = canSendBody.value ? format('{"Content-Type":"application/json"}') : '{}'
+  clearResponse()
+  error.value = ''
+}
+
+async function toggleMode() {
+  if (formMode.value) {
+    try {
+      const request = await buildRequest(method.value, path.value, fields.value, requestValues.value)
+      if (typeof request.body === 'string') {
+        path.value = request.path
+        headers.value = JSON.stringify(request.headers, null, 2)
+        body.value = format(request.body)
+      }
+    } catch { /* 参数未填完时仍可打开原始编辑器 */ }
+  } else {
+    ;[method.value, path.value] = selected.value.split(' ')
+  }
+  error.value = ''
+  sentPath.value = ''
+  formMode.value = !formMode.value
+}
+
+function switchPlugin() {
+  selected.value = ''
+  current.value = undefined
+  select(forms.value[0] || plugin.value?.routes[0], !!forms.value.length)
+}
+
+async function refresh() {
+  try {
+    accountRevision.value++
+    const previous = plugin.value
+    plugins.value = await api.httpList()
+    if (!id.value) id.value = plugins.value[0]?.pluginId || ''
+    if (plugin.value && (!previous || (!pageTool.value && selected.value && !plugin.value.routes.includes(selected.value)))) {
+      switchPlugin()
+    }
+  } catch (e) { error.value = String(e) }
+}
+
+function send() { return run() }
+async function run(action?: FormAction) {
+  if (pending.value || current.value === undefined || current.value?.error) return
+  error.value = ''
+  clearResponse()
+  const seq = requestId.value
+  const active = current.value
+  const session = workflow.begin()
+  const start = performance.now()
+  try {
+    pending.value = true
+    if (action) {
+      if ('upload' in action) {
+        const index = fields.value.findIndex(f => f.name === action.upload)
+        const url = await session.upload(action.upload, action.file)
+        if (seq === requestId.value && index >= 0) values.value[index] = url
+      } else {
+        const result = 'entry' in action ? await session.follow(action.entry, true) : await session.recent()
+        if (seq === requestId.value) response.value = result
+      }
+      return
+    }
+    session.checkTask()
+    const request = formMode.value
+      ? await buildRequest(method.value, path.value, fields.value, requestValues.value)
+      : { path: path.value, headers: JSON.parse(headers.value || '{}'), body: body.value }
+    const h = request.headers
+    if (!h || typeof h !== 'object' || Array.isArray(h) || Object.values(h).some(v => typeof v !== 'string')) {
+      throw new Error('请求头请使用 JSON 字符串键值对')
+    }
+    const pluginId = id.value
+    const verb = method.value
+    if (seq !== requestId.value) return
+    session.signal.throwIfAborted()
+    if (active?.value && !pageTool.value) {
+      if (!active.tab) h['x-session-page'] = active.value
+      if (!formMode.value) {
+        const field = fields.value.find(managed)
+        if (field && locationOf(verb, field) === 'query') {
+          const url = new URL(request.path, 'http://localhost')
+          url.searchParams.set(field.name, active.value)
+          request.path = url.pathname + url.search
+        } else if (field && locationOf(verb, field) === 'body' && typeof request.body === 'string') {
+          request.body = JSON.stringify({ ...JSON.parse(request.body || '{}'), [field.name]: active.value })
+        }
+      }
+      if (plugin.value?.routes.includes('POST /v1/sessionbox/page') && request.path.startsWith('/v1/') &&
+          !['/v1/models', '/v1/sessionbox/page'].includes(request.path)) {
+        const result = await api.httpSend({ pluginId, method: 'POST', path: '/v1/sessionbox/page',
+          headers: { ...h, 'Content-Type': 'application/json' }, body: JSON.stringify({ page_id: active.value }) })
+        if (result.status >= 400) throw new Error('切换账号失败 ' + result.text)
+      }
+    }
+    if (seq !== requestId.value) return
+    session.signal.throwIfAborted()
+    sentPath.value = request.path
+    const pageAction = pageTool.value ? { page: active?.value || '', action: path.value.slice(1) } : undefined
+    const result = await api.httpSend({ pluginId, method: verb, requestId: seq, pageAction, ...request })
+    if (seq !== requestId.value) return
+    session.signal.throwIfAborted()
+    const final = form.value?.task
+      ? await session.submitted(result, Object.fromEntries(fields.value.map((field, i) => [field.name, requestValues.value[i]])))
+      : result
+    if (seq !== requestId.value) return
+    response.value = final
+    if (final.status < 400 && verb === 'POST' && !pageAction) accountRevision.value++
+  } catch (e) {
+    if (seq !== requestId.value) return
+    error.value = session.signal.aborted || String(e).includes('AbortError')
+      ? progress.value ? '已停止查询，远端任务可能仍在运行，可从历史继续查看。' : '已取消请求'
+      : e instanceof Error ? e.message : String(e)
+  } finally {
+    elapsed.value = Math.round(performance.now() - start)
+    pending.value = false
+  }
+}
+
+const stopStream = window.api.on('plugin-http-stream', (seq, part) => {
+  if (seq !== requestId.value || !pending.value || typeof part !== 'string') return
+  buffer += part
+  if (!frame) frame = requestAnimationFrame(() => {
+    stream.value = buffer
+    frame = 0
+  })
+})
+let unsubscribe: (() => void) | undefined
+onMounted(() => {
+  document.title = '插件 HTTP 调试 · SessionBox'
+  void refresh()
+  unsubscribe = window.api.on('plugin-http-changed', refresh)
+})
+onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) })
+</script>
+
+<template>
+  <main class="flex flex-col h-screen bg-background text-foreground text-sm">
+    <header class="flex flex-wrap items-center gap-3 border-b px-5 py-3">
+      <h1 class="font-semibold">插件 HTTP 调试</h1>
+      <select v-model="id" aria-label="插件" :disabled="pending || !plugins.length" @change="switchPlugin">
+        <option v-if="id && !plugin" :value="id">{{ id }}（未注册）</option>
+        <option v-for="item in plugins" :key="item.pluginId" :value="item.pluginId">{{ item.pluginId }}</option>
+      </select>
+      <PluginAccount v-if="plugin" :key="id" :plugin-id="id" :disabled="pending" @change="changeAccount" />
+      <Button variant="ghost" size="sm" :disabled="pending" @click="refresh"><RefreshCw class="size-4" />刷新</Button>
+      <Button v-if="plugin" variant="ghost" size="sm" @click="api.openLog(id)">查看日志</Button>
+    </header>
+    <HttpAccountDetails v-if="plugin?.routes.includes('GET /v1/sessionbox/account') && current?.value && !current.error"
+      :plugin-id="id" :page="current.value" :revision="accountRevision" />
+    <div v-if="!plugin" class="m-auto text-muted-foreground">{{ error || '当前插件暂无 HTTP 路由，请启用插件或选择其他插件。' }}</div>
+    <div v-else class="flex flex-1 min-h-0">
+      <aside class="w-56 shrink-0 border-r p-3 overflow-auto bg-muted/30">
+        <button v-for="route in forms" :key="'form-' + route" :disabled="pending" @click="select(route, true)"
+          class="block w-full rounded-md p-2 text-left font-medium hover:bg-muted" :class="{ 'bg-accent': custom && route === selected }">
+          {{ plugin.metadata[route].form?.title }}
+        </button>
+        <div v-if="form?.history" class="border-b py-2 text-xs">
+          <div class="flex items-center justify-between p-2">
+            <span class="font-medium">结果历史</span>
+            <button v-if="form.history.path" class="text-primary" :disabled="pending" @click="run({ history: true })">站点作品</button>
+          </div>
+          <div class="max-h-52 overflow-auto">
+            <div v-for="entry in history" :key="entry.id" class="flex items-center gap-1">
+              <button :disabled="pending" :title="entry.id"
+                class="min-w-0 flex-1 p-2 text-left rounded-md hover:bg-muted" :class="{ 'bg-accent': progress?.id === entry.id }"
+                @click="run({ entry })">
+                <span class="block truncate">{{ entry.title || entry.id }}</span>
+                <span class="flex justify-between text-muted-foreground mt-1">
+                  <span>{{ statusNames[entry.status] || entry.status }}</span>
+                  {{ new Date(entry.time).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}
+                </span>
+              </button>
+              <button class="p-1 text-muted-foreground hover:text-foreground" :disabled="pending" title="移除本地记录" aria-label="移除本地记录" @click="workflow.forget(entry.id)">×</button>
+            </div>
+            <p v-if="!history.length" class="p-2 text-muted-foreground">暂无本地任务</p>
+          </div>
+        </div>
+        <template v-if="plugin.pageSite">
+          <h2 class="p-2 text-xs text-muted-foreground">SessionBox 页面操作</h2>
+          <button v-for="(tool, route) in pageTools" :key="route" :disabled="pending" class="block w-full p-2 text-left hover:bg-muted"
+            :class="{ 'bg-accent': pageTool && route === selected }" @click="select(route, false, true)">{{ tool.description }}</button>
+        </template>
+        <h2 class="px-2 py-2 text-xs text-muted-foreground">已注册路由</h2>
+        <button v-for="route in plugin.routes" :key="route" :disabled="pending"
+          class="block w-full rounded-md px-2 py-2 text-left hover:bg-muted"
+          :class="{ 'bg-accent': !custom && !pageTool && route === selected }" @click="select(route)">
+          <strong class="text-xs" :class="route.startsWith('GET') ? 'text-emerald-600' : 'text-blue-500'">{{ route.split(' ')[0] }}</strong>
+          <span class="ml-2 text-xs">{{ plugin.metadata[route]?.description }}</span>
+          <span class="block font-mono text-xs break-all text-muted-foreground">{{ route.split(' ')[1] }}</span>
+        </button>
+        <button class="mt-2 p-2 text-xs text-muted-foreground hover:underline" :disabled="pending" @click="select()">＋ 自定义请求</button>
+      </aside>
+      <section class="flex flex-col gap-3 p-5 min-w-0 flex-1">
+        <div class="flex items-center gap-2">
+          <template v-if="form || pageTool">
+            <strong class="flex-1 text-base">{{ form?.title || info?.description }}</strong>
+            <Button v-if="form?.workbenchLabel" variant="outline" @click="api.openDefault(id, true)">{{ form.workbenchLabel }} ↗</Button>
+          </template>
+          <template v-else>
+            <select v-model="method" :disabled="pending || formMode" aria-label="请求方法">
+              <option v-for="verb in ['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']" :key="verb">{{ verb }}</option>
+            </select>
+            <input v-model="path" :readonly="formMode" class="flex-1 min-w-0 font-mono" aria-label="接口路径" placeholder="/path?key=value" :disabled="pending" @keydown.enter="send" />
+          </template>
+          <Button v-if="pending" variant="secondary" @click="cancel">{{ progress ? '停止查询' : '取消' }}</Button>
+          <Button v-else :disabled="current === undefined || !!current?.error || (pageTool && !current?.value)" @click="send"><Send class="size-4" />{{ form?.submit || '发送' }}</Button>
+        </div>
+        <div v-if="!form && !pageTool" class="font-mono text-xs text-muted-foreground truncate select-text">{{ plugin.base }}{{ formMode && sentPath || path }}</div>
+        <div v-if="info" class="flex items-center gap-3 text-xs">
+          <strong v-if="!form && !pageTool" class="text-sm">{{ info.description || '请求参数' }}</strong>
+          <div class="flex-1" />
+          <button v-if="formMode && fields.length" :disabled="pending" @click="reset()">恢复默认</button>
+          <button v-if="formMode && fields.some(f => f.example != null)" class="text-primary" :disabled="pending" @click="reset(true)">填入示例</button>
+          <Button v-if="form" variant="outline" size="sm" :disabled="pending" @click="custom = false">查看接口参数</Button>
+          <Button v-else-if="!pageTool" variant="outline" size="sm" :disabled="pending" @click="toggleMode">{{ formMode ? '原始请求' : '参数表单' }}</Button>
+        </div>
+        <fieldset v-if="form && current !== undefined" :key="'form-' + revision" :disabled="pending" class="max-h-[55%] overflow-auto shrink-0 rounded-lg border divide-y">
+          <details v-for="group in groups" :key="group.title" :open="!group.collapsed" class="px-4 py-2">
+            <summary class="cursor-pointer font-medium">{{ group.title }}</summary>
+            <div class="grid grid-cols-2 lg:grid-cols-3 gap-3 py-3 text-xs">
+              <div v-for="i in group.indices" v-show="!managed(fields[i]) && visible(form, fields[i].name, fields, values)" :key="i"
+                :class="{ 'col-span-full': fields[i].name === 'prompt' }" class="min-w-0 space-y-1">
+                <div>{{ fields[i].description || fields[i].name }}{{ fields[i].required ? ' *' : '' }}</div>
+                <HttpImageField v-if="form.uploads?.[fields[i].name]" v-model="values[i]" :config="form.uploads[fields[i].name]"
+                  :name="fields[i].name" :busy="pending" :uploading="uploading === fields[i].name"
+                  @upload="run({ upload: fields[i].name, file: $event })" />
+                <HttpSelect v-else-if="fields[i].options && !managed(fields[i])" v-model="values[i]" :plugin-id="id" :route="selected"
+                  :field="fields[i]" :page="account" :authorization="authorization" />
+                <HttpField v-else-if="!managed(fields[i])" v-model="values[i]" :name="fields[i].name" :field="fields[i]" />
+              </div>
+            </div>
+          </details>
+        </fieldset>
+        <fieldset v-else-if="formMode && current !== undefined" :key="revision" :disabled="pending" class="min-w-0 max-h-[42%] shrink-0 overflow-auto rounded-lg border text-xs divide-y"
+          @input="sentPath = ''">
+          <div v-if="fields.every(managed)" class="p-3 text-muted-foreground">此接口无需填写参数</div>
+          <div v-for="(field, i) in fields" v-show="!managed(field)" :key="i" class="grid grid-cols-[minmax(138px,32%)_1fr] items-center gap-4 px-3 py-2">
+            <div>
+              <span class="font-medium">{{ field.description || field.name }}</span>
+              <span v-if="field.required || field.in === 'path'" class="text-destructive"> *</span>
+              <div class="font-mono text-[11px] text-muted-foreground break-all">{{ field.name }} · {{ locationOf(method, field) }} · {{ field.type }}</div>
+            </div>
+            <div class="min-w-0">
+              <HttpSelect v-if="field.options && !managed(field)" v-model="values[i]" :plugin-id="id" :route="selected" :field="field"
+                :page="field.options.source === 'route' ? account : undefined" :authorization="authorization" />
+              <HttpField v-else-if="!managed(field)" v-model="values[i]" :name="field.name" :field="field" />
+              <div v-if="field.default != null || field.min != null || field.max != null" class="mt-1 flex gap-3 text-[11px] text-muted-foreground">
+                <span v-if="field.default != null">默认 {{ Array.isArray(field.default) ? field.default.join('、') : field.default }}</span>
+                <span v-if="field.min != null">最小 {{ field.min }}</span>
+                <span v-if="field.max != null">最大 {{ field.max }}</span>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+        <div v-else-if="!formMode" class="flex gap-3 h-1/3">
+          <label>请求头 · JSON<textarea v-model="headers" :disabled="pending" spellcheck="false" /></label>
+          <label v-if="canSendBody">请求体<textarea v-model="body" :disabled="pending" spellcheck="false" /></label>
+        </div>
+        <div v-if="progress" class="flex items-center gap-3 text-xs" role="status">
+          <strong>{{ statusNames[progress.status] || progress.status }}</strong>
+          <span v-if="pending" class="tabular-nums">{{ seconds }} 秒</span>
+          <progress v-if="pending" :value="progress.percent" max="100" class="h-2 flex-1" />
+          <span v-if="progress.percent != null">{{ progress.percent }}%</span>
+          <span class="select-text text-muted-foreground truncate">任务 {{ progress.id }}</span>
+        </div>
+        <HttpResponse :limit="progress?.count" :key="requestId" :plugin-id="id" :page="account" :route="selected" :image-route="info?.imageRoute" :response="response" :stream="stream" :pending="pending" :path="sentPath || path"
+          :elapsed="elapsed" :error="error" />
+      </section>
+    </div>
+  </main>
+</template>
+
+<style scoped>
+select, input, textarea { border: 1px solid var(--border); background: var(--background); border-radius: 6px; padding: 6px 10px; }
+label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; font-size: 12px; }
+textarea { flex: 1; min-height: 0; resize: none; font-family: monospace; }
+</style>

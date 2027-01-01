@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * gemini-api 服务：把 SessionBox 管理的 Gemini 账号暴露为 OpenAI 兼容 API（零依赖）
  *
@@ -16,23 +15,16 @@
  * 账号选择（SessionBox 页面 = 账号）:
  *   x-session-page 头 > Authorization: Bearer <pageId>（命中页面 id 时）> body.page_id > 自动（open 的优先）
  *
- * 环境变量: GEMINI_PORT(19205) SESSIONBOX_API_URL(127.0.0.1:19100) SESSIONBOX_API_TOKEN
- *           GEMINI_TEMPORARY(默认 1：临时会话，不污染账号网页历史；视频请求始终用普通会话)
- *           GEMINI_PROXY(http://127.0.0.1:7890，需 Node ≥ 24 配合 NODE_USE_ENV_PROXY=1 使用)
- *
- * 独立调试: NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7890 \
- *           node --max-http-header-size=262144 service/server.mjs
- *           （gemini.google.com 首页 set-cookie 极多，默认 16KB 响应头会溢出）
+ * 由 SessionBox 注入会话配置并挂载路由。
  */
-import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 import { createBridgeClient } from './sessionbox.mjs';
 import { createAccountManager } from './accounts.mjs';
 import { fetchBinary, pollMediaUrl } from '../api-client.mjs';
 import {
   createLogger, createMask, errPayload, parseJsonBody, parseForm,
-  createPickAccount, createRunWithAccount, createRequestHandler,
+  createPickAccount, createRunWithAccount, httpRoutes, startTestServer,
 } from '../../_shared/server-kit.mjs';
 
 const LOG_FILE = new URL('./service.log', import.meta.url);
@@ -108,7 +100,9 @@ function guessExt(contentType) {
   return map[String(contentType || '').split(';')[0]] || '.png';
 }
 
-export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bridgeToken = '', temporary, urls } = {}) {
+export const startServer = options => startTestServer(createRoutes, options);
+
+export function createRoutes({ bridgeUrl, bridgeToken = '', serviceUrl, temporary, urls } = {}) {
   const bridge = createBridgeClient({ baseUrl: bridgeUrl, token: bridgeToken });
   const accounts = createAccountManager({ bridge, onLog: log, urls });
   const useTemporary = temporary ?? (process.env.GEMINI_TEMPORARY !== '0');
@@ -171,22 +165,12 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
     });
   }
 
-  const server = createServer(createRequestHandler({
-    handle,
-    log,
-    allowHeaders: 'authorization, content-type, x-session-page',
-  }));
-
-  async function handle(req, res, path, url, rawBody) {
-    // gemini 宽容语义：非法 JSON 静默返回 {}（区别于 dola/l0veyou 的 INVALID_JSON 400）
-    const body = parseJsonBody(req, rawBody, { strict: false });
-    const json = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
-
-    if (req.method === 'GET' && path === '/health') {
+  const routes = httpRoutes({
+    'GET /health': async ({ json }) => {
       return json(200, { status: 'ok', service: 'gemini-api', ts: Date.now() });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/models') {
+    'GET /v1/models': async ({ req, url, json }) => {
       const data = await runWithAccount(req, {}, async (client) => {
         await client.init();
         if (url.searchParams.get('refresh') === '1') await client.fetchModels();
@@ -202,9 +186,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
           meta: { type: modelType(m.modelName), model_id: m.modelId, display_name: m.displayName, description: m.description },
         })),
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/pages') {
+    'GET /v1/sessionbox/pages': async ({ url, json }) => {
       const pages = await accounts.listGeminiPages();
       const out = [];
       for (const p of pages) {
@@ -218,24 +202,25 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         out.push({ id: p.id, name: p.name, url: p.url, open: !!p.open, ready, reason });
       }
       return json(200, { pages: out });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/sessionbox/refresh') {
+    'POST /v1/sessionbox/refresh': async ({ json }) => {
       for (const p of await accounts.listGeminiPages()) accounts.invalidate(p.id);
       log('凭据缓存已清空');
       return json(200, { refreshed: true });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/admin/logs') {
+    'GET /v1/admin/logs': async ({ url, json }) => {
       const lines = Math.min(Number(url.searchParams.get('lines')) || 100, 1000);
       let text = '';
       try { text = readFileSync(LOG_FILE, 'utf8'); } catch { /* 尚无日志 */ }
       const all = text ? text.trimEnd().split('\n') : [];
       return json(200, { lines: all.slice(-lines) });
-    }
+    },
 
-    const fileMatch = path.match(/^\/v1\/files\/([a-f0-9]+)$/);
-    if (req.method === 'GET' && fileMatch) {
+    'GET /v1/files/:id': async ({ res, path, json }) => {
+      const fileMatch = path.match(/^\/v1\/files\/([a-f0-9]+)$/);
+      if (!fileMatch) return json(404, { error: '无效 ID' });
       const entry = fileStore.get(fileMatch[1]);
       if (!entry || entry.expiresAt < Date.now()) {
         fileStore.delete(fileMatch[1]);
@@ -248,13 +233,13 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       });
       res.end(entry.buffer);
       return;
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/chat/completions') {
+    'POST /v1/chat/completions': async ({ req, res, body }) => {
       return handleChatCompletions(req, res, body);
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/generations') {
+    'POST /v1/images/generations': async ({ req, body, json }) => {
       const prompt = String(body.prompt || '');
       if (!prompt) return json(400, errPayload('缺少 prompt', 'invalid_request_error'));
       const model = body.model || '';
@@ -265,9 +250,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(502, errPayload(`模型未返回图片${output.text ? `（回复: ${String(output.text).slice(0, 200)}）` : ''}`, 'NO_IMAGE'));
       }
       return json(200, await toImageData(output.images, body.response_format, body.n, cookieHeader, redirectCookieHeader, req));
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/edits') {
+    'POST /v1/images/edits': async ({ req, url, rawBody, json }) => {
       // OpenAI 兼容: multipart/form-data（image 文件 + prompt）
       const form = await parseForm(req, rawBody);
       const str = (v) => (v == null ? undefined : String(v));
@@ -304,9 +289,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(502, errPayload(`模型未返回图片${output.text ? `（回复: ${String(output.text).slice(0, 200)}）` : ''}`, 'NO_IMAGE'));
       }
       return json(200, await toImageData(output.images, str(form.get('response_format')), undefined, cookieHeader, redirectCookieHeader, req));
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/videos/generations') {
+    'POST /v1/videos/generations': async ({ req, url, body, json }) => {
       const prompt = String(body.prompt || '');
       if (!prompt) return json(400, errPayload('缺少 prompt', 'invalid_request_error'));
       const images = [
@@ -340,11 +325,13 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         data: [{ url: serveFile(req, buffer, contentType || 'video/mp4'), revised_prompt: prompt, thumbnail_url: video.thumbnail || undefined }],
         meta: { size: buffer.length, cid: output.cid },
       });
-    }
+    },
+  }, {
+    log,
+    allowHeaders: 'authorization, content-type, x-session-page',
+    strict: false,
+  });
 
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(errPayload(`未知路由 ${req.method} ${path}`, 'not_found')));
-  }
 
   /** POST /v1/chat/completions（流式 / 非流式） */
   async function handleChatCompletions(req, res, body) {
@@ -488,8 +475,7 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       const now = Date.now();
       for (const [k, v] of fileStore) if (v.expiresAt < now) fileStore.delete(k);
     }
-    const host = req.headers.host || `127.0.0.1:${server.address().port}`;
-    return `http://${host}/v1/files/${id}`;
+    return `${serviceUrl || `http://${req.headers.host}`}/v1/files/${id}`;
   }
 
   /** urls → OpenAI images 响应 data（url 走本服务中转，或 b64_json） */
@@ -509,21 +495,5 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
     };
   }
 
-  await new Promise((r) => server.listen(port, host, r));
-  log(`gemini-api 服务已启动 ${host}:${server.address().port} bridge=${bridgeUrl}`);
-  return {
-    server,
-    port: server.address().port,
-    close: () => new Promise((r) => server.close(r)),
-  };
-}
-
-// ---------- main ----------
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
-  const bridgeUrl = process.env.SESSIONBOX_API_URL || 'http://127.0.0.1:19100';
-  const port = Number(process.env.GEMINI_PORT || 19205);
-  startServer({ port, bridgeUrl, bridgeToken: process.env.SESSIONBOX_API_TOKEN || '' })
-    .then(({ port: actual }) => console.log(`gemini-api listening on http://127.0.0.1:${actual}`))
-    .catch((err) => { console.error(err); process.exit(1); });
+  return routes;
 }

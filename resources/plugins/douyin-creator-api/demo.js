@@ -1,10 +1,23 @@
+let tabId = new URLSearchParams(location.search).get('sessionPage')
 const $ = id => document.getElementById(id)
+let accountRequests = new AbortController()
+window.addEventListener('sessionbox:account-change', ({ detail }) => {
+  if (typeof detail !== 'string' || detail === tabId) return
+  tabId = detail
+  accountRequests.abort()
+  accountRequests = new AbortController()
+  $('output').textContent = ''
+  $('copy').disabled = $('download').disabled = true
+  setup()
+  refresh()
+})
+
 let downloadName
 async function api(path, body) {
   const headers = {}
   if ($('token').value) headers.Authorization = 'Bearer '+$('token').value
   if (body) headers['Content-Type'] = 'application/json'
-  const res = await fetch('./'+path,{headers,method:body ? 'POST':'GET',body:JSON.stringify(body)})
+  const res = await fetch('./'+path,{signal:accountRequests.signal,headers,method:body ? 'POST':'GET',body:JSON.stringify(body)})
   const data = await res.json()
   if (!res.ok) throw Error(data.error || 'HTTP '+res.status)
   return data
@@ -24,7 +37,7 @@ function setup() {
   $('item').hidden = !item
   $('batch').hidden = !batch
   const params = {}
-  if ($('tab').value) params.tabId = $('tab').value
+  if (tabId) params.tabId = tabId
   if ($('account').value.trim()) params.account = $('account').value.trim()
   if (!$('period').hidden) params.days = $('days').value
   if (op === 'posts') params.all = $('all').value
@@ -38,24 +51,22 @@ function setup() {
 }
 
 async function refresh() {
+  const { signal } = accountRequests
   try {
     const health = await api('health')
     $('health').textContent = health.busy ? '服务忙碌':'服务在线'
     $('auth').hidden = !health.auth
     if (health.auth && !$('token').value) return status('输入插件令牌后刷新')
-    const {tabs} = await api('v1/accounts')
-    $('tab').replaceChildren(new Option('自动匹配唯一标签',''))
-    for (const t of tabs) $('tab').add(new Option(t.title+' · '+t.tabId.slice(0,8),t.tabId))
-    if (tabs.length === 1) $('tab').value = tabs[0].tabId
     setup()
-    status(tabs.length ? '已找到 '+tabs.length+' 个标签页':'请先打开创作者中心')
-  } catch (error) { status(error.message,true) }
+    status(tabId ? '已选中创作者中心标签页':'请先打开创作者中心')
+  } catch (error) { if (!signal.aborted) status(error.message,true) }
 }
 
 $('run').onclick = async () => {
   const {path,body,item} = setup()
   if (item && !/^\d{14,22}$/.test($('post').value.trim())) return status('请输入完整的数字作品 ID',true)
   document.querySelectorAll('aside input,aside select,button').forEach(el => el.disabled=true)
+  const { signal } = accountRequests
   const start = Date.now()
   const tick = setInterval(() => $('time').textContent = Math.floor((Date.now()-start)/1000)+' 秒',500)
   try {
@@ -67,6 +78,7 @@ $('run').onclick = async () => {
         status(data.progress)
         $('output').textContent = JSON.stringify(data,null,2)
         await new Promise(resolve => setTimeout(resolve,1200))
+        if (signal.aborted) return
         data = await api('v1/jobs/'+data.id)
       }
       if (data.status !== 'succeeded') throw Error(data.error || '采集失败')
@@ -77,6 +89,7 @@ $('run').onclick = async () => {
     $('copy').disabled = $('download').disabled = false
     status(body ? '完成 · '+data.posts.length+' 条作品 · '+data.warnings.length+' 条提示':'请求成功')
   } catch (error) {
+    if (signal.aborted) return
     $('output').textContent = JSON.stringify({error:error.message},null,2)
     status(error.message,true)
   } finally {

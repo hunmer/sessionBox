@@ -13,7 +13,7 @@
   ],
   "hasView": false,
   "defaultBehavior": {
-    "type": "browserWindow",
-    "url": "http://127.0.0.1:19207/"
+    "type": "httpDebug",
+    "workbench": "PLUGIN_SERVICE/"
   }
 }

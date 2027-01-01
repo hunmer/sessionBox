@@ -1,46 +1,21 @@
-// jimeng-api 插件：把 SessionBox 页面（账号）的即梦 cookie 通过 HTTP bridge
-// 提供给本地 OpenAI 兼容服务（service/server.mjs，随插件以 ELECTRON_RUN_AS_NODE 启动，零依赖）。
-// 插件不保存账号；凭据每次从对应页面 partition 的 cookie 实时读取（带缓存）。
-const { spawn } = require('node:child_process')
-const path = require('node:path')
-const readline = require('node:readline')
+const { describe, info, text, int, prompt, page, format, size } = require('../_shared/http-forms.cjs')
+const { createRoutes } = require('./service/server.mjs')
 
-const SERVICE_PORT = 19203
+const forms = {
+  'GET /v1/models': info('模型列表', text('live', '实时查询', { enum: ['0', '1'] }), page),
+  'POST /v1/images/generations': info('生成图片', prompt, text('model', '模型', { default: 'jimeng-4.5' }),
+    size, int('n', '图片数量', { min: 1 }), text('resolution', '分辨率', { default: '2k' }),
+    { name: 'sample_strength', description: '采样强度', type: 'number', default: 0.5 },
+    text('negative_prompt', '排除内容'), format, page),
+  'POST /v1/videos/generations': info('生成视频', prompt, text('model', '模型', { default: 'seedance-2.5' }),
+    int('duration', '秒数', { min: 1, default: 5 }), text('ratio', '宽高比', { default: '16:9' }),
+    text('resolution', '分辨率', { default: '720p' }), { name: 'images', type: 'array', description: '参考图 URL' }, format, page)
+}
 
-let serviceProcess = null
-
+const accountHosts = ['jimeng.jianying.com', 'dreamina.capcut.com']
 module.exports = {
+  accountHosts,
   activate(context) {
-    const sessionConfig = context.sessionServer.start()
-    const serviceDir = path.join(__dirname, 'service')
-    // Electron 主进程里 process.execPath 是 electron.exe，ELECTRON_RUN_AS_NODE 使其按 Node 运行
-    serviceProcess = spawn(process.execPath, [path.join(serviceDir, 'server.mjs')], {
-      cwd: serviceDir,
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: '1',
-        SESSIONBOX_API_URL: `http://127.0.0.1:${sessionConfig.port}`,
-        SESSIONBOX_API_TOKEN: sessionConfig.token,
-        JIMENG_PORT: String(SERVICE_PORT),
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-    for (const stream of [serviceProcess.stdout, serviceProcess.stderr]) {
-      readline.createInterface({ input: stream }).on('line', (line) => context.logger.info(line))
-    }
-    serviceProcess.on('error', (error) => context.logger.error(`jimeng-api 服务启动失败: ${error.message}`))
-    serviceProcess.on('exit', (code) => {
-      if (code && code !== 0) context.logger.warn(`jimeng-api 服务退出 code=${code}`)
-    })
-    // 注册统一网关路由：/api/jimeng-api/** → 本服务（卸载时由 plugin-manager 自动注销）
-    context.gateway?.register(SERVICE_PORT)
-    context.logger.info(`Jimeng API Bridge 已激活: http://127.0.0.1:${SERVICE_PORT} （网关: http://127.0.0.1:${sessionConfig.port}/api/jimeng-api/）`)
-  },
-  deactivate(context) {
-    if (serviceProcess && !serviceProcess.killed) serviceProcess.kill()
-    serviceProcess = null
-    // 不调用 context.sessionServer.stop()：bridge 为全局单例，doubao-api/liblib-api 等插件可能仍在使用
-    context.logger.info('Jimeng API Bridge 已停用')
-  },
+    context.http.mount(config => describe(createRoutes(config), forms, accountHosts))
+  }
 }

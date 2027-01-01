@@ -1,17 +1,5 @@
-/**
- * 插件 API 统一网关：所有插件服务经同一入口按路径路由，替代"每插件一个对外端口"。
- *
- * 路由格式: /api/{pluginId}/{customRouter...}
- *   - pluginId 支持全名（sessionbox.jimeng-api）与短名（jimeng-api）
- *   - 例: /api/jimeng-api/v1/images/generations → http://127.0.0.1:19203/v1/images/generations
- *   - /api/v1/** 为 bridge 自身路由，不参与网关
- *
- * 端口由各插件在 activate 时经 context.gateway.register(port) 运行时注册，
- * 新增插件无需修改主进程代码。
- *
- * 信任模型：网关路由不做 Bearer 校验（与插件直连端口同等暴露面），仅绑定 127.0.0.1。
- * 转发支持流式响应（SSE）透传。
- */
+import type { RouteInfo } from '../../shared/plugin-http'
+/** SessionBox 统一分发 /api/{插件 ID}/...，旧版插件仍可注册代理端口。 */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 const HOP_BY_HOP = new Set([
@@ -19,14 +7,35 @@ const HOP_BY_HOP = new Set([
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'host', 'content-length',
 ])
 
+export type RouteHandler = (
+  req: IncomingMessage, res: ServerResponse, params: Record<string, string>
+) => unknown
+
 export interface GatewayTarget {
   pluginId: string
-  port: number
+  port?: number
+  routes: string[]
+  metadata: Record<string, RouteInfo>
 }
 
 export function createPluginGateway() {
   // key（全名+短名）→ target
   const targets = new Map<string, GatewayTarget>()
+
+  const listeners = new Set<() => void>()
+  let scheduled = false
+  function changed() {
+    if (scheduled) return
+    scheduled = true
+    queueMicrotask(() => {
+      scheduled = false
+      for (const notify of listeners) notify()
+    })
+  }
+  function onChange(notify: () => void) {
+    listeners.add(notify)
+    return () => listeners.delete(notify)
+  }
 
   const shortId = (id: string) => id.replace(/^sessionbox\./, '')
 
@@ -34,12 +43,38 @@ export function createPluginGateway() {
     if (!pluginId || !Number.isInteger(port) || port <= 0 || port > 65535) {
       throw new Error(`非法的插件服务注册: ${pluginId} port=${port}`)
     }
-    const target: GatewayTarget = { pluginId, port }
+    const existing = targets.get(shortId(pluginId))
+    if (existing && (existing.pluginId !== pluginId || !existing.port)) throw new Error('插件 ID 冲突')
+    const target: GatewayTarget = { pluginId, port, routes: [], metadata: {} }
     targets.set(pluginId, target)
     targets.set(shortId(pluginId), target)
+    changed()
+  }
+
+  const handlers = new Map<string, Map<string, RouteHandler>>()
+
+  function route(pluginId: string, method: string, path: string, handler: RouteHandler, info?: RouteInfo) {
+    const id = shortId(pluginId)
+    if (!/^[\w.-]+$/.test(id) || id === 'v1' || !/^[A-Z]+$/.test(method) ||
+        !/^\/[^?#\s]*$/.test(path) || typeof handler !== 'function') throw new Error('无效的插件路由')
+    const table = handlers.get(pluginId) ?? new Map<string, RouteHandler>()
+    const target: GatewayTarget = targets.get(id) ?? { pluginId, metadata: {}, get routes() { return [...table.keys()] } }
+    const key = method + ' ' + path
+    if (target.pluginId !== pluginId || target.port || table.has(key)) {
+      throw new Error('插件路由冲突 ' + key)
+    }
+    if (info) target.metadata[key] = structuredClone(info)
+    table.set(key, handler)
+    handlers.set(pluginId, table)
+    changed()
+    targets.set(id, target)
+    targets.set(pluginId, target)
   }
 
   function unregister(pluginId: string) {
+    if (targets.get(pluginId)?.pluginId !== pluginId) return
+    handlers.delete(pluginId)
+    changed()
     targets.delete(pluginId)
     targets.delete(shortId(pluginId))
   }
@@ -67,11 +102,56 @@ export function createPluginGateway() {
     return { target, rest: slash === -1 ? '' : seg.slice(slash + 1) }
   }
 
+  async function dispatch(target: GatewayTarget, req: IncomingMessage, res: ServerResponse, path: string, search: string) {
+    const table = handlers.get(target.pluginId)!
+    const parts = path.split('/')
+    const method = req.method || 'GET'
+    let handler = table.get(method + ' ' + path)
+    const params: Record<string, string> = Object.create(null)
+    if (!handler) {
+      for (const [key, fn] of table) {
+        const [verb, pattern] = key.split(' ')
+        if (verb !== method || !pattern.includes(':')) continue
+        const segments = pattern.split('/')
+        if (segments.length !== parts.length || !segments.every((s, i) =>
+          s.startsWith(':') ? !!parts[i] : s === parts[i])) continue
+        segments.forEach((s, i) => {
+          if (s.startsWith(':')) params[s.slice(1)] = decodeURIComponent(parts[i])
+        })
+        handler = fn
+        break
+      }
+    }
+    if (!handler) {
+      if (method === 'OPTIONS') {
+        res.writeHead(204, {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS',
+          'access-control-allow-headers': req.headers['access-control-request-headers'] || 'content-type, authorization'
+        })
+        return res.end()
+      }
+      res.writeHead(404, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ error: '未知插件路由' }))
+    }
+    req.url = path + search
+    await handler(req, res, params)
+  }
+
   /** 反向代理一次请求；返回是否已处理（命中已注册插件） */
   async function proxy(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const hit = match(url.pathname)
     if (!hit) return false
     const { target, rest } = hit
+    if (!target.port) {
+      try {
+        await dispatch(target, req, res, '/' + rest, url.search)
+      } catch (error) {
+        if (!res.headersSent) res.writeHead(error instanceof URIError ? 400 : 500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: '插件请求处理失败' }))
+      }
+      return true
+    }
     const upstreamUrl = `http://127.0.0.1:${target.port}/${rest}${url.search}`
 
     const headers: Record<string, string> = {}
@@ -115,7 +195,17 @@ export function createPluginGateway() {
     return true
   }
 
-  return { register, unregister, list, match, proxy }
+  function debugPath(pluginId: string, path: string) {
+    const target = targets.get(pluginId)
+    if (!target || target.pluginId !== pluginId) throw new Error('插件服务已停用，请刷新')
+    if (!/^\/(?!\/)/.test(path) || /[\\#\r\n]/.test(path)) throw new Error('请输入插件相对路径')
+    const prefix = '/api/' + shortId(pluginId)
+    const url = new URL(prefix + path, 'http://127.0.0.1')
+    if (match(url.pathname)?.target !== target) throw new Error('路径超出插件范围')
+    return url.pathname + url.search
+  }
+
+  return { onChange, route, register, unregister, list, match, proxy, debugPath }
 }
 
 /** 全局单例（bridge server 为单例，网关随之） */

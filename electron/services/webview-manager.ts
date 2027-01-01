@@ -1138,11 +1138,11 @@ class WebviewManager {
     return null
   }
 
-  listOpenPageViews(): Array<{ pageId: string; url: string; title: string }> {
-    const result: Array<{ pageId: string; url: string; title: string }> = []
-    for (const entry of this.views.values()) {
+  listOpenPageViews(): Array<{ tabId: string; pageId: string; url: string; title: string }> {
+    const result: Array<{ tabId: string; pageId: string; url: string; title: string }> = []
+    for (const [tabId, entry] of this.views) {
       if (!entry.pageId || entry.view.webContents.isDestroyed()) continue
-      result.push({ pageId: entry.pageId, url: entry.view.webContents.getURL(), title: entry.view.webContents.getTitle() })
+      result.push({ tabId, pageId: entry.pageId, url: entry.view.webContents.getURL(), title: entry.view.webContents.getTitle() })
     }
     return result
   }

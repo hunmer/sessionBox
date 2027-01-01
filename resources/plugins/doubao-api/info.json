@@ -6,5 +6,5 @@
   "author": { "name": "SessionBox" },
   "tags": ["Doubao", "API", "会话"],
   "hasView": false,
-  "defaultBehavior": { "type": "browserWindow", "url": "file://PLUGIN_DIR/demo.html" }
+  "defaultBehavior": { "type": "httpDebug" }
 }

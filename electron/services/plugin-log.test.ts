@@ -34,3 +34,23 @@ test('untrusted plugin IDs cannot escape the log directory', () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('实时日志先读历史，再推送当前插件的脱敏记录，关闭后停止推送', async () => {
+  const { followPluginLog } = await import('./plugin-log.ts')
+  const root = mkdtempSync(join(tmpdir(), 'sessionbox-log-view-'))
+  try {
+    writePluginLog(root, 'a', 'INFO', 'history')
+    const events: string[] = []
+    const stop = followPluginLog(root, 'a', text => events.push(text))
+    writePluginLog(root, 'b', 'WARN', 'unrelated')
+    writePluginLog(root, 'a', 'ERROR', 'Bearer abcdefgh12345678')
+    stop()
+    writePluginLog(root, 'a', 'INFO', 'after')
+    assert.equal(events.length, 2)
+    assert.match(events[0], /history/)
+    assert.match(events[1], /ERROR.*Bearer \*\*\*/)
+    assert.doesNotMatch(events.join(''), /unrelated|abcdefgh|after/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { submission, uploadInput } from './parameters.mjs'
 import http from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 import { createCoreBridgeClient } from '../../_shared/sessionbox.mjs'
 import { createAccountPicker, listSitePages } from '../../_shared/accounts.mjs'
 import { createLogger, createPickAccount, createRequestHandler, parseJsonBody } from '../../_shared/server-kit.mjs'
@@ -12,7 +11,7 @@ function fail(status, message) {
   throw Object.assign(new Error(message), { status })
 }
 
-export function createServer({ bridge, log, interval = 3000 }) {
+function createHandler({ bridge, log, interval = 3000 }) {
   const listPages = () => listSitePages(bridge, /^https:\/\/www\.midjourney\.com(?:\/|$)/i)
   const pick = createAccountPicker({ listPages: async () => (await listPages()).filter(p => p.open), siteName: 'Midjourney', siteUrlHint: 'https://www.midjourney.com/imagine',
     resolve: async id => id
@@ -92,8 +91,8 @@ export function createServer({ bridge, log, interval = 3000 }) {
   }
   const handler = createRequestHandler({ handle, log,
     allowHeaders: 'Content-Type, Authorization, X-Session-Page' })
-  return http.createServer((req, res) => {
-    if (req.headers.origin && req.headers.origin !== 'http://127.0.0.1:19207') {
+  return ((req, res) => {
+    if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${req.socket.localPort}`) {
       res.writeHead(403)
       return res.end()
     }
@@ -101,9 +100,19 @@ export function createServer({ bridge, log, interval = 3000 }) {
   })
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// 供原有独立集成测试使用。
+export function createServer(options) {
+  return http.createServer(createHandler(options))
+}
+
+export function createRoutes({ bridgeUrl, bridgeToken }) {
   const log = createLogger({ prefix: '[midjourney]', logFile: new URL('./service.log', import.meta.url) })
-  const bridge = createCoreBridgeClient({ baseUrl: process.env.SESSIONBOX_API_URL,
-    token: process.env.SESSIONBOX_API_TOKEN, withExecute: true, timeoutMs: 180000 })
-  createServer({ bridge, log }).listen(19207, '127.0.0.1', () => log('listening 127.0.0.1:19207'))
+  const bridge = createCoreBridgeClient({ baseUrl: bridgeUrl, token: bridgeToken, withExecute: true, timeoutMs: 180000 })
+  const handle = createHandler({ bridge, log })
+  return Object.fromEntries([
+    'GET /health', 'GET /v1/models', 'GET /v1/sessionbox/pages', 'GET /v1/images/history',
+    'GET /v1/images/jobs/:id', 'GET /v1/images/files/:id/:index',
+    'POST /v1/images/edits', 'POST /v1/images/generations', 'POST /v1/images/uploads',
+    'GET /', 'GET /editor.js'
+  ].map(key => [key, handle]))
 }

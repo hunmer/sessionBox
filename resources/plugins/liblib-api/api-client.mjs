@@ -428,7 +428,8 @@ export function createClient({ token, webid, useruuid, urls = {}, onLog } = {}) 
 // ---------- CLI（仅直接执行时运行；凭据取环境变量） ----------
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
-if (invokedDirectly) {
+if (invokedDirectly) void runCli();
+async function runCli() {
   const TOKEN = process.env.LIBLIB_TOKEN;
   const WEBID = process.env.LIBLIB_WEBID;
   const USERUUID = process.env.LIBLIB_USERUUID;

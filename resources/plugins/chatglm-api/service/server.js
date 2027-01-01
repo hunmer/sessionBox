@@ -8,15 +8,7 @@
 //
 // 可选透传字段（body 顶层）：chat_mode（deep_thinking）、reasoning_effort、is_networking、
 //   conversation_id（多轮续聊）、style/scene/rm_label_watermark（生图）
-const http = require('node:http')
 const { SessionBoxClient, ChatGLMClient, ASSISTANTS } = require('./client')
-
-const PORT = Number(process.env.CHATGLM_API_PORT || 19206)
-const BRIDGE_URL = process.env.SESSIONBOX_API_URL || 'http://127.0.0.1:19100'
-const BRIDGE_TOKEN = process.env.SESSIONBOX_API_TOKEN || ''
-
-const sessionBox = new SessionBoxClient(BRIDGE_URL, BRIDGE_TOKEN)
-const chatglm = new ChatGLMClient(sessionBox)
 
 const MODELS = [
   { id: 'glm-5.3-flash', description: '智谱清言网页版默认模型' },
@@ -171,7 +163,7 @@ function openaiChunk(id, model, delta, finish) {
   }
 }
 
-async function handleChat(req, res) {
+async function handleChat(chatglm, req, res) {
   const body = await readBody(req)
   const model = body.model || 'glm-5.3-flash'
   const stream = body.stream === true
@@ -237,7 +229,7 @@ function sizeToRatio(size) {
   return `${w / div}:${h / div}`
 }
 
-async function handleImages(req, res) {
+async function handleImages(chatglm, req, res) {
   const body = await readBody(req)
   const prompt = String(body.prompt || '').trim()
   if (!prompt) return json(res, 400, { error: { message: 'prompt 不能为空' } })
@@ -270,7 +262,7 @@ async function handleImages(req, res) {
 }
 
 /** OpenAI 兼容图片编辑：multipart image 文件 + prompt → 上传 → 智能编辑 → 结果图 URL */
-async function handleImageEdit(req) {
+async function handleImageEdit(chatglm, req) {
   const contentType = req.headers['content-type'] || ''
   if (!contentType.includes('multipart/form-data')) {
     return [400, { error: { message: 'content-type 需为 multipart/form-data' } }]
@@ -299,35 +291,34 @@ async function handleImageEdit(req) {
   }]
 }
 
-const server = http.createServer(async (req, res) => {
-  const path = (req.url || '/').split('?')[0]
-  try {
-    if (req.method === 'OPTIONS') return json(res, 204, {})
-    if (req.method === 'GET' && path === '/health') {
-      const { page, cookieMap } = await sessionBox.getCookies()
+exports.createRoutes = ({ bridgeUrl, bridgeToken }) => {
+  const session = req => new SessionBoxClient(bridgeUrl, bridgeToken, req.headers['x-session-page'])
+  const chatglm = req => new ChatGLMClient(session(req))
+  const routes = {
+    'GET /health': async (req, res) => {
+      const { page, cookieMap } = await session(req).getCookies()
       return json(res, 200, {
         ok: true,
         page: { id: page.id, name: page.name, url: page.currentUrl || page.url },
         logged_in: !!cookieMap.chatglm_token
       })
-    }
-    if (req.method === 'GET' && path === '/v1/models') {
-      return json(res, 200, { object: 'list', data: MODELS.map((m) => ({ id: m.id, object: 'model', ...m })) })
-    }
-    if (req.method === 'POST' && path === '/v1/chat/completions') return await handleChat(req, res)
-    if (req.method === 'POST' && path === '/v1/images/generations') return await handleImages(req, res)
-    if (req.method === 'POST' && path === '/v1/images/edits') {
-      const [status, payload] = await handleImageEdit(req)
+    },
+    'GET /v1/models': (req, res) =>
+      json(res, 200, { object: 'list', data: MODELS.map(m => ({ object: 'model', meta: { type: m.id.startsWith('cogview') ? 'image' : 'chat' }, ...m })) }),
+    'POST /v1/chat/completions': (req, res) => handleChat(chatglm(req), req, res),
+    'POST /v1/images/generations': (req, res) => handleImages(chatglm(req), req, res),
+    'POST /v1/images/edits': async (req, res) => {
+      const [status, payload] = await handleImageEdit(chatglm(req), req)
       return json(res, status, payload)
     }
-    return json(res, 404, { error: { message: `未知路由 ${req.method} ${path}` } })
-  } catch (error) {
-    log('ERROR', `${req.method} ${path}: ${error.message}`)
-    return json(res, 502, { error: { message: error.message } })
   }
-})
-
-server.listen(PORT, '127.0.0.1', () => {
-  diag(`chatglm-api listening on http://127.0.0.1:${PORT} (bridge ${BRIDGE_URL})`)
-})
-server.on('error', (e) => log('ERROR', `server: ${e.message}`))
+  return Object.fromEntries(Object.entries(routes).map(([key, run]) => [key, async (req, res) => {
+    try {
+      await run(req, res)
+    } catch (error) {
+      log('ERROR', `${key}: ${error.message}`)
+      if (!res.headersSent) return json(res, 502, { error: { message: error.message } })
+      res.end()
+    }
+  }]))
+}

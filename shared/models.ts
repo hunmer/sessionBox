@@ -271,7 +271,7 @@ export interface PluginInfo {
   tags?: string[]
   minAppVersion?: string
   hasView?: boolean
-  defaultBehavior?: { type: 'browserWindow'; url: string }
+  defaultBehavior?: { type: 'browserWindow'; url: string } | { type: 'httpDebug'; workbench?: string }
 }
 
 /** 插件列表展示用的元信息 */

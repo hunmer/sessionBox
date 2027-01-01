@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, computed, ref } from 'vue'
+import { onMounted, onUnmounted, computed, ref } from 'vue'
 import { RefreshCw, Search, FolderOpen, PackagePlus, Store } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -123,8 +123,15 @@ async function handleStoreModeToggle(val: boolean) {
   }
 }
 
+const httpPlugins = ref(new Set<string>())
+async function refreshHttpPlugins() {
+  const list = await window.api.plugin.httpList()
+  httpPlugins.value = new Set(list.filter(item => item.routes.length).map(item => item.pluginId))
+}
+const stopHttpListener = window.api.on('plugin-http-changed', refreshHttpPlugins)
+onUnmounted(stopHttpListener)
 onMounted(async () => {
-  await pluginStore.init()
+  await Promise.all([pluginStore.init(), refreshHttpPlugins()])
 })
 
 async function handleRefresh() {
@@ -163,6 +170,14 @@ async function handleImportPlugin() {
     // toast 会自动显示
   } else if (result.error && result.error !== '已取消') {
     console.error('插件导入失败:', result.error)
+  }
+}
+
+async function openHttpDebug(pluginId?: string) {
+  try {
+    await window.api.plugin.openHttpDebug(pluginId)
+  } catch (error) {
+    notify.error('打开 HTTP 调试失败：' + String(error))
   }
 }
 
@@ -222,6 +237,7 @@ async function handleUninstall(pluginId: string) {
         />
       </div>
       <template v-if="!isStoreMode">
+        <Button variant="outline" size="sm" class="h-7 text-xs" @click="openHttpDebug()">HTTP 调试 ↗</Button>
         <Button
           variant="ghost"
           size="sm"
@@ -340,6 +356,8 @@ async function handleUninstall(pluginId: string) {
             v-for="plugin in filteredPlugins"
             :key="plugin.id"
             :plugin="plugin"
+            :has-http="httpPlugins.has(plugin.id)"
+            @open-http="openHttpDebug"
             :store-mode="isStoreMode"
             :installed="isStoreMode && installedIds.has(plugin.id)"
             :loading="loadingPluginId === plugin.id"

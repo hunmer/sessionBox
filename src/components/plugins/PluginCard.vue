@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { Settings, ScrollText } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -13,6 +13,7 @@ const props = defineProps<{
   plugin: PluginMeta | RemotePlugin
   /** 是否为在线商店模式 */
   storeMode?: boolean
+  hasHttp?: boolean
   /** 商店模式下是否已安装 */
   installed?: boolean
   /** 安装/卸载操作进行中 */
@@ -22,11 +23,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'toggle', pluginId: string): void
   (e: 'open-settings', pluginId: string): void
+  (e: 'open-http', pluginId: string): void
   (e: 'open-default', pluginId: string): void
   (e: 'install', plugin: RemotePlugin): void
   (e: 'uninstall', pluginId: string): void
 }>()
 
+const enabled = computed(() => 'enabled' in props.plugin && props.plugin.enabled)
 const iconDataUrl = ref<string | null>(null)
 
 const isRemote = (p: PluginMeta | RemotePlugin): p is RemotePlugin => 'downloadUrl' in p
@@ -57,8 +60,8 @@ onMounted(async () => {
 <template>
   <div
     class="rounded-lg border border-border bg-card p-4 transition-all hover:shadow-md hover:border-primary/30"
-    :class="{ 'opacity-60': !storeMode && !plugin.enabled }"
-    @dblclick="!storeMode && plugin.enabled && 'defaultBehavior' in plugin && plugin.defaultBehavior ? emit('open-default', plugin.id) : undefined"
+    :class="{ 'opacity-60': !storeMode && !enabled }"
+    @dblclick="!storeMode && enabled && 'defaultBehavior' in plugin && plugin.defaultBehavior ? emit('open-default', plugin.id) : undefined"
   >
     <div class="flex gap-4">
       <div class="shrink-0">
@@ -106,7 +109,7 @@ onMounted(async () => {
         <!-- 本地模式：Switch 启用/禁用 -->
         <template v-if="!storeMode">
           <Switch
-            :model-value="plugin.enabled"
+            :model-value="enabled"
             @update:model-value="emit('toggle', plugin.id)"
           />
           <Button
@@ -131,7 +134,18 @@ onMounted(async () => {
             <Settings class="w-4 h-4" />
           </Button>
           <Button
-            v-if="plugin.defaultBehavior"
+            v-if="hasHttp && enabled"
+            variant="outline"
+            size="sm"
+            class="h-7 text-xs"
+            title="打开 HTTP 调试"
+            @click.stop="emit('open-http', plugin.id)"
+            @dblclick.stop
+          >
+            HTTP 调试 ↗
+          </Button>
+          <Button
+            v-if="plugin.defaultBehavior && plugin.defaultBehavior.type !== 'httpDebug'"
             variant="outline"
             size="sm"
             class="h-7 text-xs"

@@ -111,15 +111,15 @@ CHAT_MODELS: Dict[str, int] = {
 QIANWEN_MODEL_NAMES = set(QIANWEN_MODELS.keys())
 
 ALL_MODELS = [
-    {"id": m, "object": "model", "owned_by": "doubao", "created": 0}
+    {"id": m, "meta": {"type": "chat"}, "object": "model", "owned_by": "doubao", "created": 0}
     for m in CHAT_MODELS
 ] + [
-    {"id": m, "object": "model", "owned_by": "qianwen", "created": 0}
+    {"id": m, "meta": {"type": "chat"}, "object": "model", "owned_by": "qianwen", "created": 0}
     for m in QIANWEN_MODELS
 ] + [
-    {"id": "doubao-image", "object": "model", "owned_by": "doubao", "created": 0},
-    {"id": "doubao-music", "object": "model", "owned_by": "doubao", "created": 0},
-    {"id": "doubao-video", "object": "model", "owned_by": "doubao", "created": 0},
+    {"id": "doubao-image", "meta": {"type": "image"}, "object": "model", "owned_by": "doubao", "created": 0},
+    {"id": "doubao-music", "meta": {"type": "audio"}, "object": "model", "owned_by": "doubao", "created": 0},
+    {"id": "doubao-video", "meta": {"type": "video"}, "object": "model", "owned_by": "doubao", "created": 0},
 ]
 
 

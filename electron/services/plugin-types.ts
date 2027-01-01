@@ -1,3 +1,4 @@
+import type { RouteInfo } from '../../shared/plugin-http'
 import type { PluginInfo } from '../../shared/models'
 export type { PluginInfo, PluginMeta } from '../../shared/models'
 
@@ -18,6 +19,13 @@ export interface PluginInstance {
 export interface PluginContext {
   session: import('./session-service').SessionService
   sessionServer: { start(): { port: number; token: string }; stop(): void }
+  /** 由宿主监听端口，路径相对于 /api/{插件 ID} */
+  http: {
+    route(method: string, path: string, handler: import('./plugin-gateway').RouteHandler, info?: RouteInfo): void
+    mount(factory: (config: { bridgeUrl: string; bridgeToken: string; serviceUrl: string }) =>
+      Record<string, import('./plugin-gateway').RouteHandler | (RouteInfo & { handler: import('./plugin-gateway').RouteHandler })>): void
+    stop(): void
+  }
   /** 统一 API 网关：注册后外部可经 /api/{pluginId}/** 访问本插件服务（bridge 端口 127.0.0.1） */
   gateway: {
     register(port: number): void

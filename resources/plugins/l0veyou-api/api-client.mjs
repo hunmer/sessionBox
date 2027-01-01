@@ -151,7 +151,8 @@ export function createClient({
 
 // ---------- CLI ----------
 const invokedDirectly = process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, '/')}`).href;
-if (invokedDirectly) {
+if (invokedDirectly) void runCli();
+async function runCli() {
   const [, , cmd, ...args] = process.argv;
   const opts = {};
   for (let i = 0; i < args.length; i++) {

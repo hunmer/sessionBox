@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * jimeng-api 服务：把 SessionBox 管理的即梦账号暴露为 OpenAI 兼容 API（零依赖）
  *
@@ -19,16 +18,15 @@
  * 账号选择（SessionBox 页面 = 账号）:
  *   x-session-page 头 > Authorization: Bearer <pageId>（命中页面 id 时）> body.page_id > 自动（open 的优先）
  *
- * 环境变量: JIMENG_PORT(19203) SESSIONBOX_API_URL(127.0.0.1:19100) SESSIONBOX_API_TOKEN
+ * 由 SessionBox 注入会话配置并挂载路由。
  */
-import { createServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { createBridgeClient } from './sessionbox.mjs';
 import { createAccountManager } from './accounts.mjs';
 import { IMAGE_MODELS, VIDEO_MODELS } from '../api-client.mjs';
 import {
   createLogger, createMask, str, errPayload, parseJsonBody, parseForm,
-  createPickAccount, createRunWithAccount, createRequestHandler,
+  createPickAccount, createRunWithAccount, httpRoutes, startTestServer,
 } from '../../_shared/server-kit.mjs';
 
 const DEFAULT_IMAGE_MODEL = 'jimeng-4.5';
@@ -60,7 +58,9 @@ function toRatio(size) {
   return best;
 }
 
-export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bridgeToken = '', urls } = {}) {
+export const startServer = options => startTestServer(createRoutes, options);
+
+export function createRoutes({ bridgeUrl, bridgeToken = '', urls } = {}) {
   const bridge = createBridgeClient({ baseUrl: bridgeUrl, token: bridgeToken });
   const accounts = createAccountManager({ bridge, urls, onLog: log });
 
@@ -71,22 +71,12 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
   });
   const runWithAccount = createRunWithAccount({ pickAccount, accounts, log, describeEntry: (entry) => ` sessionid=${mask(entry.creds.sessionid)}` });
 
-  const server = createServer(createRequestHandler({
-    handle,
-    log,
-    allowHeaders: 'authorization, content-type, x-session-page, x-filename',
-  }));
-
-  async function handle(req, res, path, url, rawBody) {
-    // jimeng 宽容语义：非法 JSON 静默返回 {}（区别于其余四家的 INVALID_JSON 400）
-    const body = parseJsonBody(req, rawBody, { strict: false });
-    const json = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
-
-    if (req.method === 'GET' && path === '/health') {
+  const routes = httpRoutes({
+    'GET /health': async ({ json }) => {
       return json(200, { status: 'ok', service: 'jimeng-api', ts: Date.now() });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/models') {
+    'GET /v1/models': async ({ req, url, json }) => {
       // ?live=1 时额外拉取线上当前可用视频模型（模型下线/上新时以此为准）
       let live = null;
       if (url.searchParams.get('live') === '1') {
@@ -100,9 +90,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         })),
         ...(live ? { live_video_models: live } : {}),
       });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/pages') {
+    'GET /v1/sessionbox/pages': async ({ url, json }) => {
       const pages = await accounts.listJimengPages();
       const out = [];
       for (const p of pages) {
@@ -112,23 +102,23 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         out.push({ id: p.id, name: p.name, url: p.url, open: !!p.open, ready, reason });
       }
       return json(200, { pages: out });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/sessionbox/refresh') {
+    'POST /v1/sessionbox/refresh': async ({ json }) => {
       for (const p of await accounts.listJimengPages()) accounts.invalidate(p.id);
       log('凭据缓存已清空');
       return json(200, { refreshed: true });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/admin/logs') {
+    'GET /v1/admin/logs': async ({ url, json }) => {
       const lines = Math.min(Number(url.searchParams.get('lines')) || 100, 1000);
       let text = '';
       try { text = readFileSync(LOG_FILE, 'utf8'); } catch { /* 尚无日志 */ }
       const all = text ? text.trimEnd().split('\n') : [];
       return json(200, { lines: all.slice(-lines) });
-    }
+    },
 
-    if (req.method === 'GET' && path === '/v1/sessionbox/account') {
+    'GET /v1/sessionbox/account': async ({ req, json }) => {
       // 当前账号信息 + 积分
       const data = await runWithAccount(req, {}, async (api) => ({
         info: await api.getAccountInfo(),
@@ -139,15 +129,15 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         userId: info.user_id, name: info.name || info.screen_name || null,
         credit: data.credit,
       });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/token/receive') {
+    'POST /v1/token/receive': async ({ req, body, json }) => {
       const received = await runWithAccount(req, body, (api) => api.receiveCredit());
       const credit = await runWithAccount(req, body, (api) => api.getCredit());
       return json(200, { received, credit });
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/generations') {
+    'POST /v1/images/generations': async ({ req, body, json }) => {
       const model = body.model || DEFAULT_IMAGE_MODEL;
       requireModel(model, 'image');
       if (!body.prompt) return json(400, errPayload('缺少 prompt', 'invalid_request_error'));
@@ -163,9 +153,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       log(`images/generations model=${model} history=${result.historyId} urls=${result.urls.length} ${Math.round(result.elapsedMs / 1000)}s`);
       const urls = typeof body.n === 'number' && body.n > 0 ? result.urls.slice(0, body.n) : result.urls;
       return json(200, await toImageData(urls, body.response_format));
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/compositions') {
+    'POST /v1/images/compositions': async ({ req, url, body, json }) => {
       // JSON 形式: body.images = [url | dataURL]
       const model = body.model || DEFAULT_IMAGE_MODEL;
       requireModel(model, 'image');
@@ -186,9 +176,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       }));
       log(`images/compositions model=${model} history=${result.historyId} urls=${result.urls.length} ${Math.round(result.elapsedMs / 1000)}s`);
       return json(200, await toImageData(result.urls, body.response_format));
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/images/edits') {
+    'POST /v1/images/edits': async ({ req, rawBody, json }) => {
       // OpenAI 兼容: multipart/form-data（image 文件 + prompt）
       const form = await parseForm(req, rawBody);
       const str = (v) => (v == null ? undefined : String(v));
@@ -212,9 +202,9 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
       }));
       log(`images/edits model=${model} history=${result.historyId} urls=${result.urls.length} ${Math.round(result.elapsedMs / 1000)}s`);
       return json(200, await toImageData(result.urls, str(form.get('response_format'))));
-    }
+    },
 
-    if (req.method === 'POST' && path === '/v1/videos/generations') {
+    'POST /v1/videos/generations': async ({ req, url, body, json }) => {
       const model = body.model || DEFAULT_VIDEO_MODEL;
       requireModel(model, 'video');
       if (!body.prompt) return json(400, errPayload('缺少 prompt', 'invalid_request_error'));
@@ -239,17 +229,20 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
         return json(200, { created: Math.floor(Date.now() / 1000), data: [{ b64_json: b64, revised_prompt: body.prompt }] });
       }
       return json(200, { created: Math.floor(Date.now() / 1000), data: [{ url: result.url, revised_prompt: body.prompt }], history_id: result.historyId });
-    }
+    },
 
-    const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
-    if (req.method === 'GET' && taskMatch) {
+    'GET /v1/tasks/:id': async ({ req, path, json }) => {
+      const taskMatch = path.match(/^\/v1\/tasks\/([^/]+)$/);
+      if (!taskMatch) return json(404, { error: '无效 ID' });
       const data = await runWithAccount(req, {}, (api) => api.getHistory(decodeURIComponent(taskMatch[1])));
       return json(200, data);
-    }
+    },
+  }, {
+    log,
+    allowHeaders: 'authorization, content-type, x-session-page, x-filename',
+    strict: false,
+  });
 
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(errPayload(`未知路由 ${req.method} ${path}`, 'not_found')));
-  }
 
   function requireModel(model, type) {
     const map = type === 'image' ? IMAGE_MODELS : VIDEO_MODELS;
@@ -270,22 +263,5 @@ export async function startServer({ port = 0, host = '127.0.0.1', bridgeUrl, bri
     return { created: Math.floor(Date.now() / 1000), data: urls.map((url) => ({ url })) };
   }
 
-  await new Promise((r) => server.listen(port, host, r));
-  log(`jimeng-api 服务已启动 ${host}:${server.address().port} bridge=${bridgeUrl}`);
-  return {
-    server,
-    port: server.address().port,
-    close: () => new Promise((r) => server.close(r)),
-  };
-}
-
-// ---------- main ----------
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
-  const bridgeUrl = process.env.SESSIONBOX_API_URL || 'http://127.0.0.1:19100';
-  const port = Number(process.env.JIMENG_PORT || 19203);
-  const urls = process.env.JIMENG_API_URLS ? JSON.parse(process.env.JIMENG_API_URLS) : undefined;
-  startServer({ port, bridgeUrl, bridgeToken: process.env.SESSIONBOX_API_TOKEN || '', urls })
-    .then(({ port: actual }) => console.log(`jimeng-api listening on http://127.0.0.1:${actual}`))
-    .catch((err) => { console.error(err); process.exit(1); });
+  return routes;
 }

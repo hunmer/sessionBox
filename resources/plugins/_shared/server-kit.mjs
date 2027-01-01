@@ -136,3 +136,38 @@ export function createRequestHandler({ handle, log, allowHeaders, withCause = fa
     });
   };
 }
+
+/** 将业务路由包装成 SessionBox 使用的原生请求处理器。 */
+export function httpRoutes(routes, options) {
+  return Object.fromEntries(Object.entries(routes).map(([key, run]) => {
+    const handler = createRequestHandler({
+      ...options,
+      async handle(req, res, path, url, rawBody) {
+        const body = parseJsonBody(req, rawBody, { strict: options.strict ?? true });
+        const json = (status, data) => {
+          res.writeHead(status, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(data));
+        };
+        return run({ req, res, path, url, rawBody, body, json });
+      },
+    });
+    return [key, handler];
+  }));
+}
+
+/** 兼容原有独立集成测试。插件激活时只调用 createRoutes。 */
+export async function startTestServer(factory, options = {}) {
+  const { createServer } = await import('node:http');
+  const routes = factory(options);
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    const key = req.method + ' ' + path;
+    const handler = routes[key] || Object.entries(routes).find(([pattern]) =>
+      pattern.endsWith('/:id') && key.slice(0, key.lastIndexOf('/')) === pattern.slice(0, -4))?.[1];
+    if (handler) return handler(req, res);
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(options.port ?? 0, options.host ?? '127.0.0.1', resolve));
+  return { server, port: server.address().port, close: () => new Promise(resolve => server.close(resolve)) };
+}
