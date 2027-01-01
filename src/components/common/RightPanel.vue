@@ -61,7 +61,7 @@ const debuggerOpen = ref(false)
 
 function openDebugger(presetId?: string) {
   debuggerOpen.value = false
-  if (presetId) chatUIStore.pendingDebuggerPresetId = presetId
+  if (presetId) chatUIStore.pendingDebuggerPreset = { id: presetId, editSteps: false }
   if (!chatUIStore.isDebuggerPanelVisible) chatUIStore.toggleDebuggerPanel()
 }
 
@@ -282,7 +282,7 @@ function openFullPage(site: string) {
                     :collision-padding="30"
                     class="w-auto overflow-hidden p-0"
                   >
-                    <RecordingMiniPopover @open-full="openDebugger" />
+                    <RecordingMiniPopover @open-full="openDebugger" @manage="openFullPage('session://recordings')" />
                   </PopoverContent>
                 </Popover>
 

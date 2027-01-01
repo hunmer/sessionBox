@@ -280,6 +280,7 @@ async function createTabForSiteAction(
   pageId?: string,
   targetPaneId?: string | null
 ) {
+  if (url === 'session://recordings') url = 'sessionbox://recordings'
   const isInternalPage = url.startsWith('sessionbox://')
   const resolvedPageId = isInternalPage ? null : (pageId || findPageInActiveWorkspace())
   const tab = await api.tab.create(resolvedPageId, url)
@@ -462,6 +463,10 @@ async function updateTabAction(ctx: TabStoreContext, tabId: string, data: Partia
 }
 
 async function navigateAction(ctx: TabStoreContext, tabId: string, url: string) {
+  if (url === 'session://recordings') {
+    await createTabForSiteAction(ctx, url)
+    return
+  }
   if (url.startsWith('sessionbox://')) {
     await updateTabAction(ctx, tabId, { url })
     return

@@ -105,8 +105,8 @@ export default defineConfig({
             vueDevTools({
               launchEditor: getEditor(),
               componentInspector: {
-                // 组件审查器切换键，默认 control-shift
-                toggleComboKey: 'control-alt-d'
+                // Ctrl+Shift+D 切换组件检查模式
+                toggleComboKey: 'control-shift-d'
               }
             })
           ])

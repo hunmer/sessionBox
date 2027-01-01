@@ -34,6 +34,7 @@ const internalPageNames: Record<string, string> = {
   bookmarks: '书签管理',
   history: '历史记录',
   downloads: '下载管理',
+  recordings: '录制管理中心',
 }
 
 // 判断是否为内部页面

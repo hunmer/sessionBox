@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
+import { getDomain } from 'tldts'
 import * as vue from 'vue'
 import { parse } from 'vue/compiler-sfc'
 
@@ -131,7 +132,7 @@ test('虚拟拖拽按完整顺序移动，保留视口外与折叠的标签，�
   assert.deepEqual(tabs.map(t => t.id), ids)
 })
 
-test('从网页打开下载或历史记录时激活独立标签，保留原网页', async () => {
+test('从网页打开录制管理中心、下载或历史记录时激活独立标签，保留原网页', async () => {
   const calls = []
   const tab = {
     create(pageId, url) {
@@ -153,6 +154,10 @@ test('从网页打开下载或历史记录时激活独立标签，保留原网�
   })
   const store = useTabStore()
   store.tabs.value = [{ id: 'web', pageId: 'account', url: 'https://example.test/' }]
+  await store.navigate('web', 'session://recordings')
+  assert.deepEqual(calls.splice(0), [
+    ['create', null, 'sessionbox://recordings'], ['switch', 'sessionbox://recordings'],
+  ])
   for (const path of ['downloads', 'history']) {
     store.activeTabId.value = 'web'
     await store.openInternalPage(path)
@@ -545,4 +550,43 @@ test('清理入口含空的已结束工作区，排除用户创建、运行和�
   assert.equal(finishedCount.value, 0)
   await clearFinished()
   assert.deepEqual(calls, ['clear'])
+})
+
+test('管理中心编辑在调试面板加载步骤，保存只更新原 ID', async () => {
+  const calls = []
+  const store = vue.reactive({ pendingDebuggerPreset: { id: 'original', editSteps: true } })
+  const api = {
+    loadActionPreset: async id => ({ success: true, item: { name: '原录制' }, run: { id, steps: [{ id: 'a', type: 'click' }] } }),
+    updateActionPreset: async (id, patch) => { calls.push([id, patch]); return { success: true } },
+    saveActionPreset: async () => { calls.push('新增'); return { success: true } },
+  }
+  const panel = run(setup('./components/debugger/DebuggerPage.vue') +
+    '\nexport { activeMode, editorSteps, saveRun, presetName }', {
+    window: { api: { debugger: api } },
+    require: id => id === 'vue' ? { ...vue, onMounted() {}, onBeforeUnmount() {} } : {
+      useTabStore: () => ({}), useChatUIStore: () => store,
+      recordings: vue.ref([]), refreshRecordings: async () => {},
+      toast: { loading() {}, success() {}, error: assert.fail },
+    },
+  })
+  await vue.nextTick()
+  assert.equal(panel.activeMode.value, 'edit')
+  assert.equal(panel.presetName.value, '原录制')
+  panel.editorSteps.value[0].type = 'hover'
+  await panel.saveRun()
+  assert.deepEqual(calls, [['original', { name: '原录制', steps: [{ id: 'a', type: 'hover' }] }]])
+})
+
+test('录制按主域名筛选，保留子域名搜索与卡片信息', () => {
+  const model = run(read('./components/debugger/recordings.ts'), { require: () => vue })
+  model.recordings.value = ['a.example.com', 'b.example.com', 'app.example.com.cn', '127.0.0.1']
+    .map(host => ({ name: host.split('.')[0], initialUrl: 'https://' + host }))
+  const page = run(setup('./components/debugger/RecordingsPage.vue') + '\nexport { sites, site, query, filtered }', {
+    require: id => id === 'vue' ? { ...vue, onMounted() {} } : { ...model, getDomain, useChatUIStore: () => ({}) },
+  })
+  assert.deepEqual([...page.sites.value.keys()], ['example.com', 'example.com.cn', '127.0.0.1'])
+  page.site.value = 'example.com'
+  assert.equal(page.filtered.value.length, 2)
+  page.query.value = 'b.example'
+  assert.deepEqual(page.filtered.value.map(card => card.host), ['b.example.com'])
 })

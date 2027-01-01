@@ -47,7 +47,12 @@ function fixture() {
   load('electron/ipc/debugger.ts', {
     electron, 'node:crypto': { randomUUID, createHash }, '../services/store': store, '../services/webview-manager': { webviewManager: manager },
     '../services/mcp/spaces': { agentSpaces }, '../services/workflow': runner,
-    'fs/promises': { readFile: async () => JSON.stringify(preset) }, path: { join: (...parts) => parts.join('/') },
+    'fs/promises': {
+      mkdir: async () => {},
+      readdir: async () => [{ name: 'sample.json', isFile: () => true }],
+      readFile: async () => JSON.stringify(preset),
+      writeFile: async (_, raw) => Object.assign(preset, JSON.parse(raw)),
+    }, path: { join: (...parts) => parts.join('/') },
     '../services/mcp/page-actions': { clearPointer: () => {} }
   }).registerDebuggerIpcHandlers()
   const api = load('preload/namespaces/debugger.ts', { electron }).createDebuggerApi()
@@ -106,4 +111,19 @@ test('旧录制执行工具不会将表单预设当作普通点击序列执行',
   })
   const result = await executeRecordingTool('execute_recording', { id: 'sample', tabId: 'tab' })
   assert.match(result.error, /流程表单/)
+})
+
+test('旧录制默认启用，禁用后编辑仍保留状态，重新启用后可加载', async () => {
+  const { api, run } = fixture()
+  const list = async () => (await api.listActionPresets())[0]
+  assert.equal((await list()).enabled, true)
+  assert.equal((await api.updateActionPreset('sample', { enabled: false })).success, true)
+  await api.updateActionPreset('sample', { name: '新名称' })
+  assert.equal((await list()).name, '新名称')
+  assert.equal((await list()).enabled, false)
+  assert.equal((await api.loadActionPreset('sample')).success, false)
+  assert.equal((await api.loadActionPreset('sample', true)).success, true)
+  assert.equal((await run()).success, false)
+  await api.updateActionPreset('sample', { enabled: true })
+  assert.equal((await api.loadActionPreset('sample')).success, true)
 })

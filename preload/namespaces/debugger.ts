@@ -28,7 +28,7 @@ export function createDebuggerApi() {
     playActionRun: (wcId: number, run: any, options?: any): Promise<any> => ipcRenderer.invoke('debugger:play-action-run', wcId, run, options),
     saveActionPreset: (name: string, run: any): Promise<any> => ipcRenderer.invoke('debugger:save-action-preset', name, run),
     listActionPresets: (): Promise<any[]> => ipcRenderer.invoke('debugger:list-action-presets'),
-    loadActionPreset: (id: string): Promise<any> => ipcRenderer.invoke('debugger:load-action-preset', id),
+    loadActionPreset: (id: string, editSteps = false): Promise<any> => ipcRenderer.invoke('debugger:load-action-preset', id, editSteps),
     updateActionPreset: (id: string, patch: any): Promise<any> => ipcRenderer.invoke('debugger:update-action-preset', id, patch),
     deleteActionPreset: (id: string): Promise<any> => ipcRenderer.invoke('debugger:delete-action-preset', id),
     stopActionPlay: (playId?: string): Promise<any> => ipcRenderer.invoke('debugger:stop-action-play', playId),

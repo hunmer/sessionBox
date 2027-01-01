@@ -45,6 +45,7 @@ export interface WorkflowStep {
 }
 
 export interface WorkflowPreset {
+  enabled?: boolean
   id: string
   kind: 'web-workflow'
   name: string

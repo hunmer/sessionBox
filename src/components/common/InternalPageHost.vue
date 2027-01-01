@@ -5,6 +5,7 @@ import BookmarksPage from '@/components/bookmarks/BookmarksPage.vue'
 import HistoryPage from '@/components/history/HistoryPage.vue'
 import DownloadsPage from '@/components/download/DownloadsPage.vue'
 import PluginsPage from '@/components/plugins/PluginsPage.vue'
+import RecordingsPage from '@/components/debugger/RecordingsPage.vue'
 import ExtensionsPage from '@/components/extensions/ExtensionsPage.vue'
 import PasswordsPage from '@/components/passwords/PasswordsPage.vue'
 
@@ -23,6 +24,7 @@ const INTERNAL_PAGES: Record<string, Component> = {
   history: markRaw(HistoryPage),
   downloads: markRaw(DownloadsPage),
   plugins: markRaw(PluginsPage),
+  recordings: markRaw(RecordingsPage),
   extensions: markRaw(ExtensionsPage),
   passwords: markRaw(PasswordsPage)
 }

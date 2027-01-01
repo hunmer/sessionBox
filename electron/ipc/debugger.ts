@@ -264,6 +264,7 @@ export function registerDebuggerIpcHandlers(): void {
       if (!isValidPresetId(presetId)) throw new Error('预设 ID 无效')
       const preset: WorkflowPreset = JSON.parse(await readFile(join(getActionPresetDir(), presetId + '.json'), 'utf8'))
       if (preset.id !== presetId || preset.kind !== 'web-workflow' || !Array.isArray(preset.fields)) throw new Error('预设无效')
+      if (preset.enabled === false) throw new Error('录制已禁用')
       for (const field of preset.fields) {
         if (field.type === 'file' && values[field.key] && !files.includes(field.key)) throw new Error('请从表单选择文件')
       }
@@ -387,6 +388,7 @@ export function registerDebuggerIpcHandlers(): void {
         items.push({
           id: parsed.id || entry.name.replace(/\.json$/i, ''),
           kind: parsed.kind,
+          enabled: parsed.enabled !== false,
           name: parsed.name || entry.name.replace(/\.json$/i, ''),
           createdAt: Number(parsed.createdAt || 0),
           updatedAt: Number(parsed.updatedAt || parsed.createdAt || 0),
@@ -403,11 +405,12 @@ export function registerDebuggerIpcHandlers(): void {
     return items
   })
 
-  ipcMain.handle('debugger:update-action-preset', async (_e, id: string, patch: { name?: string; steps?: unknown[]; initialUrl?: string }) => {
+  ipcMain.handle('debugger:update-action-preset', async (_e, id: string, patch: { enabled?: boolean; name?: string; steps?: unknown[]; initialUrl?: string }) => {
     if (!isValidPresetId(id)) return { success: false, error: '录制 ID 无效' }
     const filePath = join(getActionPresetDir(), `${id}.json`)
     try {
       const parsed = JSON.parse(await readFile(filePath, 'utf-8'))
+      if (typeof patch?.enabled === 'boolean') parsed.enabled = patch.enabled
       if (patch?.name !== undefined) parsed.name = String(patch.name).trim() || parsed.name
       if (Array.isArray(patch?.steps)) {
         parsed.steps = patch.steps
@@ -432,7 +435,7 @@ export function registerDebuggerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('debugger:load-action-preset', async (_e, id: string) => {
+  ipcMain.handle('debugger:load-action-preset', async (_e, id: string, editSteps = false) => {
     if (!isValidPresetId(id)) return { success: false, error: '录制 ID 无效' }
     const dir = getActionPresetDir()
     const filePath = join(dir, `${id}.json`)
@@ -440,6 +443,7 @@ export function registerDebuggerIpcHandlers(): void {
     try {
       const raw = await readFile(filePath, 'utf-8')
       const parsed = JSON.parse(raw)
+      if (parsed.enabled === false && !editSteps) return { success: false, error: '录制已禁用' }
       if (!Array.isArray(parsed.steps)) return { success: false, error: '动作文件无效' }
       const run: ActionRun = {
         id: parsed.id || `preset_${Date.now()}`,

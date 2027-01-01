@@ -1,11 +1,28 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { useUserAgents, userAgentPresets } from './userAgents'
+import { Button } from '@/components/ui/button'
+import { computed, ref, onMounted } from 'vue'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Layers3, Snowflake, RotateCcw } from 'lucide-vue-next'
 import type { TabImplementation } from '../../../preload'
 
 const api = window.api
+const { saved, options } = useUserAgents()
+const uaName = ref('')
+const uaValue = ref('')
+const duplicate = computed(() => options.value.some(item =>
+  item.value === uaValue.value.trim() || item.label === uaName.value.trim()
+))
+
+function addUserAgent() {
+  const label = uaName.value.trim()
+  const value = uaValue.value.trim()
+  if (!label || !value || duplicate.value) return
+  saved.value.push({ label, value })
+  uaName.value = ''
+  uaValue.value = ''
+}
 
 const enabled = ref(false)
 const minutes = ref(30)
@@ -163,4 +180,23 @@ async function setTabImplementation(value: unknown) {
       </div>
     </template>
   </div>
+
+  <h3 class="mt-6 mb-2 text-sm font-medium">常用 User-Agent</h3>
+  <p class="mb-3 text-xs text-muted-foreground">新建或编辑标签页时可选用。添加的常用项仅保存在本机。</p>
+  <div class="divide-y rounded-md border">
+    <div v-for="(item, index) in options" :key="item.value" class="flex items-center gap-3 px-3 py-2">
+      <div class="min-w-0 flex-1">
+        <div class="text-sm truncate">{{ item.label }}</div>
+        <div class="text-xs text-muted-foreground truncate select-text" :title="item.value">{{ item.value }}</div>
+      </div>
+      <span v-if="index < userAgentPresets.length" class="text-xs text-muted-foreground">内置</span>
+      <Button v-else variant="ghost" size="sm" @click="saved.splice(index - userAgentPresets.length, 1)">删除</Button>
+    </div>
+  </div>
+  <form class="mt-3 flex gap-2" @submit.prevent="addUserAgent">
+    <Input v-model="uaName" class="w-32" placeholder="名称" maxlength="40" />
+    <Input v-model="uaValue" class="min-w-0 flex-1" placeholder="User-Agent 字符串" />
+    <Button type="submit" :disabled="!uaName.trim() || !uaValue.trim() || duplicate">添加</Button>
+  </form>
+  <p v-if="duplicate" class="mt-1 text-xs text-destructive">名称或 User-Agent 已存在</p>
 </template>

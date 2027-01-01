@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { recordings, refreshRecordings } from './recordings'
 import draggable from 'vuedraggable'
 import { Bug, CheckCheck, Circle, Copy, Globe, GripVertical, Highlighter, Pencil, Play, Plus, RefreshCw, Save, Square, Trash2, X } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
@@ -39,7 +40,7 @@ const recordedTypeFilters = ref<string[]>([])
 const highlightedStepId = ref<string | null>(null)
 const editorSteps = ref<ActionStep[]>([])
 const presetName = ref('')
-const presets = ref<PresetItem[]>([])
+const presets = computed(() => recordings.value.filter(item => item.enabled))
 const selectedPresetId = ref('')
 const saveDialogOpen = ref(false)
 const parameters = ref('{}')
@@ -56,7 +57,8 @@ let highlightQueue = Promise.resolve()
 
 const targetTab = computed(() => tabs.value.find(tab => tab.tabId === targetTabId.value) || null)
 const targetWcId = computed(() => targetTab.value?.webContentsId || 0)
-const selectedPreset = computed(() => presets.value.find(item => item.id === selectedPresetId.value) || null)
+const selectedDisabled = computed(() => recordings.value.some(item => item.id === selectedPresetId.value && !item.enabled))
+const selectedPreset = computed(() => recordings.value.find(item => item.id === selectedPresetId.value) || null)
 const workflow = ref<WorkflowPreset | null>(null)
 const recordedTypes = computed(() => [...new Set(recordedSteps.value.map(step => step.type))])
 const filteredRecordedSteps = computed(() => recordedTypeFilters.value.length === 0
@@ -92,38 +94,42 @@ function presetFavicon(item: PresetItem): string {
 
 async function refreshPresets() {
   try {
-    presets.value = await api.listActionPresets()
+    await refreshRecordings()
   } catch (error) {
     console.warn('[debugger] 读取录制预设列表失败', error)
   }
 }
 
-async function switchPreset(value: unknown) {
+let loadSequence = 0
+const editingWorkflow = ref(false)
+const saving = ref(false)
+
+async function switchPreset(value: unknown, editSteps = false) {
   const id = typeof value === 'string' ? value : ''
   if (!id) return
-  const loaded = await api.loadActionPreset(id)
+  const sequence = ++loadSequence
+  const loaded = await api.loadActionPreset(id, editSteps)
+  if (sequence !== loadSequence) return
   if (!loaded?.success) return toast.error(loaded?.error || '读取录制预设失败')
-  const run = loaded.run as ActionRun | WorkflowPreset | undefined
+  const run = loaded.run as ActionRun | undefined
   if (!run || !Array.isArray(run.steps)) return toast.error('录制预设内容无效')
+  const form = 'kind' in run ? loaded.run as WorkflowPreset : null
+  if (form && (form.kind !== 'web-workflow' || !Array.isArray(form.fields))) return toast.error('流程表单无效')
   selectedPresetId.value = id
-  if ('kind' in run) {
-    if (run.kind !== 'web-workflow' || !Array.isArray(run.fields)) return toast.error('流程表单无效')
-    workflow.value = run
-    return
-  }
-  workflow.value = null
+  workflow.value = editSteps ? null : form
+  editingWorkflow.value = !!form && editSteps
+  if (workflow.value) return
   currentRun.value = run
   editorSteps.value = run.steps.map(cloneStep)
   presetName.value = loaded.item?.name || ''
   toast.success(`已切换到“${loaded.item?.name || id}”`)
 }
 
-// 快捷弹窗关闭时会卸载，表单仅在调试侧栏中展示。
-watch(() => chatUIStore.pendingDebuggerPresetId, id => {
-  if (!id) return
-  chatUIStore.pendingDebuggerPresetId = ''
+watch(() => chatUIStore.pendingDebuggerPreset, request => {
+  if (!request) return
+  chatUIStore.pendingDebuggerPreset = null
   activeMode.value = 'edit'
-  void switchPreset(id)
+  void switchPreset(request.id, request.editSteps)
 }, { immediate: true })
 
 async function startRecording() {
@@ -195,6 +201,7 @@ function applyStepHighlight(step: ActionStep) {
 }
 
 async function executeStep(step: ActionStep) {
+  if (selectedDisabled.value) return toast.error('录制已禁用')
   if (!targetWcId.value) return toast.error('请选择执行页面')
   let params: Record<string, unknown>
   try { params = JSON.parse(parameters.value || '{}') }
@@ -315,24 +322,32 @@ function openSaveDialog() {
 }
 
 async function saveRun() {
+  if (saving.value) return
   if (!editorSteps.value.length) return toast.error('编辑列表为空')
   if (!presetName.value.trim()) return toast.error('请输入方案名称')
+  saving.value = true
+  const id = selectedPresetId.value
   const toastId = toast.loading('正在保存录制方案...')
   console.info('[debugger] 开始保存录制方案', { name: presetName.value, stepCount: editorSteps.value.length })
   try {
-    const result = await api.saveActionPreset(presetName.value, buildEditorRun())
+    const run = buildEditorRun()
+    const result = id
+      ? await api.updateActionPreset(id, { name: presetName.value.trim(), steps: run.steps })
+      : await api.saveActionPreset(presetName.value, run)
     console.info('[debugger] 保存录制方案结果', result)
     if (result?.success !== true) return toast.error(result?.error || '保存失败', { id: toastId })
     toast.success(`录制方案“${presetName.value.trim()}”已保存`, { id: toastId, duration: 3000 })
     saveDialogOpen.value = false
     await refreshPresets()
-    if (result.item?.id) {
+    if (result.item?.id && selectedPresetId.value === id) {
       selectedPresetId.value = result.item.id
       presetName.value = result.item.name || presetName.value
     }
   } catch (error) {
     console.error('[debugger] 保存录制方案异常', error)
     toast.error(`保存失败：${error instanceof Error ? error.message : String(error)}`, { id: toastId })
+  } finally {
+    saving.value = false
   }
 }
 
@@ -344,6 +359,7 @@ function replaceParameters<T>(value: T, params: Record<string, unknown>): T {
 }
 
 async function playRun() {
+  if (selectedDisabled.value) return toast.error('录制已禁用')
   if (!editorSteps.value.length || !targetWcId.value) return toast.error('编辑列表为空或未选择执行页面')
   let params: Record<string, unknown>
   try { params = JSON.parse(parameters.value || '{}') }
@@ -418,7 +434,7 @@ onBeforeUnmount(() => {
               <span class="w-5 shrink-0 text-right text-[10px] text-muted-foreground">{{ recordedSteps.indexOf(step) + 1 }}</span>
               <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px]">{{ step.type }}</Badge>
               <div class="min-w-0 flex-1"><div class="truncate text-xs">{{ step.locator?.text || step.locator?.css || step.url || '页面操作' }}</div><div v-if="step.payload" class="mt-1 truncate font-mono text-[10px] text-muted-foreground">{{ JSON.stringify(step.payload) }}</div></div>
-              <Button type="button" variant="ghost" size="icon" class="h-7 w-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" title="执行此步骤" @click.stop.prevent="executeStep(step)"><Play class="h-3.5 w-3.5" /></Button>
+              <Button type="button" variant="ghost" size="icon" class="h-7 w-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" title="执行此步骤" :disabled="editingWorkflow || selectedDisabled" @click.stop.prevent="executeStep(step)"><Play class="h-3.5 w-3.5" /></Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -476,7 +492,7 @@ onBeforeUnmount(() => {
                     <div class="flex min-w-0 items-center gap-1.5"><Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px]">{{ step.type }}</Badge><span class="truncate text-xs">{{ step.locator?.text || step.locator?.css || step.url || '页面操作' }}</span></div>
                     <div v-if="step.payload" class="mt-1 truncate font-mono text-[10px] text-muted-foreground">{{ JSON.stringify(step.payload) }}</div>
                   </div>
-                  <Button type="button" variant="ghost" size="icon" class="h-7 w-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" title="执行此步骤" @click.stop.prevent="executeStep(step)"><Play class="h-3.5 w-3.5" /></Button>
+                  <Button type="button" variant="ghost" size="icon" class="h-7 w-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" title="执行此步骤" :disabled="editingWorkflow || selectedDisabled" @click.stop.prevent="executeStep(step)"><Play class="h-3.5 w-3.5" /></Button>
                   <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" title="编辑步骤" @click="openStepEditor(index)"><Pencil class="h-3.5 w-3.5" /></Button>
                   <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" title="复制步骤" @click="copyEditorStep(index)"><Copy class="h-3.5 w-3.5" /></Button>
                   <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-destructive" title="删除步骤" @click="removeEditorStep(index)"><Trash2 class="h-3.5 w-3.5" /></Button>
@@ -489,7 +505,7 @@ onBeforeUnmount(() => {
         <footer v-if="!workflow" class="shrink-0 space-y-2 border-t p-3">
           <div class="flex gap-2">
             <Button variant="outline" class="min-w-0 flex-1" :disabled="!editorSteps.length" @click="openSaveDialog"><Save class="h-4 w-4" />保存方案</Button>
-            <Button class="min-w-0 flex-1" :disabled="!editorSteps.length || !targetWcId" @click="playRun"><Play class="h-4 w-4" />执行方案</Button>
+            <Button class="min-w-0 flex-1" :disabled="editingWorkflow || selectedDisabled || !editorSteps.length || !targetWcId" @click="playRun"><Play class="h-4 w-4" />执行方案</Button>
           </div>
         </footer>
       </TabsContent>
@@ -499,7 +515,7 @@ onBeforeUnmount(() => {
       <DialogContent class="max-h-[85vh] w-[calc(100vw-32px)] max-w-md overflow-y-auto">
         <DialogHeader><DialogTitle>编辑步骤</DialogTitle></DialogHeader>
         <div class="space-y-3">
-          <div class="space-y-1"><label class="text-xs font-medium">动作类型</label><Select v-model="editingStepType"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="type in ['click', 'input', 'change', 'scroll', 'keydown', 'hover', 'file', 'navigate']" :key="type" :value="type">{{ type }}</SelectItem></SelectContent></Select></div>
+          <div class="space-y-1"><label class="text-xs font-medium">动作类型</label><Select v-model="editingStepType"><SelectTrigger class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="type in editingWorkflow ? ['navigate', 'move', 'click', 'fill', 'select', 'check', 'file', 'press', 'scroll', 'wait'] : ['click', 'input', 'change', 'scroll', 'keydown', 'hover', 'file', 'navigate']" :key="type" :value="type">{{ type }}</SelectItem></SelectContent></Select></div>
           <div class="space-y-1"><label class="text-xs font-medium">页面 URL</label><Input v-model="editingStepUrl" /></div>
           <div class="space-y-1"><label class="text-xs font-medium">CSS 定位器</label><Input v-model="editingLocatorCss" class="font-mono text-xs" /></div>
           <div class="space-y-1"><label class="text-xs font-medium">文本定位器</label><Input v-model="editingLocatorText" /></div>
@@ -511,7 +527,7 @@ onBeforeUnmount(() => {
 
     <Dialog v-model:open="saveDialogOpen">
       <DialogContent class="w-[calc(100vw-32px)] max-w-md">
-        <DialogHeader><DialogTitle>保存录制预设</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{{ selectedPresetId ? '覆盖保存录制' : '保存录制预设' }}</DialogTitle></DialogHeader>
         <div class="space-y-3">
           <div class="space-y-1">
             <label class="text-xs font-medium">方案名称</label>
@@ -521,7 +537,7 @@ onBeforeUnmount(() => {
         </div>
         <DialogFooter>
           <Button variant="outline" @click="saveDialogOpen = false">取消</Button>
-          <Button :disabled="!presetName.trim() || !editorSteps.length" @click="saveRun"><Save class="h-4 w-4" />保存</Button>
+          <Button :disabled="saving || !presetName.trim() || !editorSteps.length" @click="saveRun"><Save class="h-4 w-4" />保存</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
+import { getUserAgentChoice, resolveUserAgent, useUserAgents } from '@/components/settings/userAgents'
 import { useDebounceFn } from '@vueuse/core'
 import { Settings, CheckIcon, ChevronsUpDownIcon, Box, ArrowRight } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
@@ -52,7 +53,9 @@ const containerId = ref('')
 const NO_PROXY = '__none__'
 const DEFAULT_CONTAINER = '__default__'
 const proxyId = ref(NO_PROXY)
-const userAgent = ref('')
+const { options: userAgents } = useUserAgents()
+const userAgentChoice = ref('default')
+const customUserAgent = ref('')
 
 /** 容器选择 Popover */
 const containerPopoverOpen = ref(false)
@@ -120,7 +123,9 @@ watch(() => props.open, (val) => {
     url.value = inheritFrom?.url ?? 'about:blank'
     containerId.value = props.page?.containerId || DEFAULT_CONTAINER
     proxyId.value = inheritFrom?.proxyId || NO_PROXY
-    userAgent.value = inheritFrom?.userAgent ?? ''
+    const ua = inheritFrom?.userAgent ?? ''
+    userAgentChoice.value = getUserAgentChoice(ua, userAgents.value)
+    customUserAgent.value = userAgentChoice.value === 'custom' ? ua : ''
     autoCreateContainer.value = false
     newContainerName.value = ''
     newContainerProxyId.value = NO_PROXY
@@ -194,7 +199,7 @@ async function handleSave() {
     url: url.value.trim() || 'about:blank',
     order: props.page?.order ?? pageStore.pages.length,
     proxyId: proxyId.value === NO_PROXY ? undefined : proxyId.value,
-    userAgent: userAgent.value.trim() || undefined,
+    userAgent: resolveUserAgent(userAgentChoice.value, customUserAgent.value),
   })
   emit('update:open', false)
 }
@@ -519,10 +524,17 @@ function handleDelete() {
         <!-- UA -->
         <div v-if="!opensInChrome" class="flex flex-col gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">User-Agent</label>
-          <Input
-            v-model="userAgent"
-            placeholder="留空使用默认 UA"
-          />
+          <Select v-model="userAgentChoice">
+            <SelectTrigger class="w-full" aria-label="User-Agent"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="default">默认 User-Agent</SelectItem>
+              <SelectItem v-for="item in userAgents" :key="item.value" :value="`ua:${item.value}`">
+                {{ item.label }}
+              </SelectItem>
+              <SelectItem value="custom">自定义</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input v-if="userAgentChoice === 'custom'" v-model="customUserAgent" placeholder="留空使用默认 UA" />
         </div>
       </div>
 

@@ -186,6 +186,7 @@ export function registerTabIpcHandlers(): void {
       'downloads': '下载管理',
       'passwords': '密码管理',
       'plugins': '插件管理',
+      'recordings': '录制管理中心',
     }
     const pageKey = isInternalPage ? url!.replace('sessionbox://', '') : null
     const internalPageTitle = pageKey ? (internalPageTitles[pageKey] || pageKey) : null
