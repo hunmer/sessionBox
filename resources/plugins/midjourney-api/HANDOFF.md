@@ -29,7 +29,7 @@
 | 字段 | 取值 |
 |---|---|
 | prompt | 必填。支持直接填写网页参数，同名参数优先使用提示词中的值 |
-| version / aspect_ratio | 例如 "7"、"niji 7" 和 "4:3"，aspect_ratio 优先于 size |
+| version / aspect_ratio | 默认 "9"，例如 "7"、"niji 7" 和 "4:3"，aspect_ratio 优先于 size |
 | stylize / chaos / weird | 整数，分别为 0–1000、0–100、0–3000 |
 | seed / stop | 整数，分别为 0–4294967295 和 10–100 |
 | quality | 0.25、0.5、1、2、4 |
@@ -37,8 +37,15 @@
 | negative_prompt | 要排除的内容 |
 | image_url / image_weight | 构图参考图 HTTPS 地址，权重 0–3 |
 | style_url / style_weight | 风格参考图 HTTPS 地址，权重 0–1000 |
-| omni_url / omni_weight | 主体参考图 HTTPS 地址，权重 1–1000 |
+| edit_urls | V9 / V8.x 人物参考，最多 4 张 HTTPS 图片，按顺序拼接为 --edit，不兼容 --tile |
+| omni_url / omni_weight | V7 单张主体参考图 HTTPS 地址，权重 1–1000 |
 | speed | fast、turbo、relax，默认沿用账号设置 |
+
+人物一致性默认使用 V9。带人物参考时按网页规则转为 V8.2 Edit Model，任务记录显示 --v 8.2。上传素材后将返回的 url 放入 edit_urls。可搭配 style_url。旧调用仅传 omni_url 时沿用 V7，不与 edit_urls 混用。已有任务的编辑仍沿用原版本逻辑。
+
+```json
+{"prompt":"保持人物五官和发型，在海边散步","edit_urls":["https://s.mj.run/example"],"async":true}
+```
 
 ## 编辑已有图片
 

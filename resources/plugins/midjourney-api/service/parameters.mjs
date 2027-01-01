@@ -112,7 +112,27 @@ export function submission(body, editing) {
   if (body.n !== undefined) number(body.n, 1, 4, 'n', true)
   check(!body.response_format || body.response_format === 'url', '仅支持 url')
   check(!body.speed || ['fast', 'relax', 'turbo'].includes(body.speed), '无效的速度')
-  const payload = editing ? edit(body) : { t: 'imagine', prompt: buildPrompt(body) }
+  const urls = references(body.edit_urls)
+  const omni = body.omni_url || body.omni_weight != null || /(?:^|\s)--(?:oref|ow)\b/i.test(body.prompt)
+  const payload = editing ? edit(body) : {
+    t: 'imagine', prompt: buildPrompt({ ...body, version: body.version ?? (omni ? '7' : '9') })
+  }
+  if (urls.length) {
+    check(!editing && !omni, 'edit_urls 仅用于生图，不能与 V7 主体参考混用')
+    check(!/(?:^|\s)--(?:tile|edit|cref)\b/i.test(payload.prompt), 'edit_urls 不能与 --tile、--edit 或 --cref 混用')
+    payload.prompt += ' --edit ' + urls.join(' ')
+  }
+  if (!editing) {
+    const version = payload.prompt.match(/(?:^|\s)--(?:v|version|niji)\s+([\d.]+)/i)?.[1]
+    if (omni) check(version === '7', 'Omni Reference 仅支持 V7，V9 请使用 edit_urls')
+    if (/(?:^|\s)--edit\s/i.test(payload.prompt)) {
+      check(/^(?:8(?:\.[12])?|9(?:\.0)?)$/.test(version), 'edit_urls 需要 V8.x 或 V9')
+      // 与 Imagine 网页一致，V9 人物参考由 V8.2 Edit Model 执行。
+      payload.t = 'edit_diffusion'
+      payload.parentJob = null
+      payload.prompt = payload.prompt.replace(/(^|\s)--(?:v|version)\s+9(?:\.0)?(?=\s|$)/i, '$1--v 8.2')
+    }
+  }
   return { payload, speed: body.speed, images: references(body.image_url).length,
-    styles: references(body.style_url).length, characters: Number(!!body.omni_url) }
+    styles: references(body.style_url).length, characters: urls.length || Number(!!body.omni_url) }
 }

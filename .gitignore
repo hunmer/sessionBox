@@ -20,3 +20,4 @@ service.log
 
 # 逆向参考仓库克隆（Gemini-FastAPI 等）
 tmp/
+outputs/

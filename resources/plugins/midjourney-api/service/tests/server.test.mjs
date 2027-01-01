@@ -60,7 +60,7 @@ test('提交一次，沿用隐私设置，轮询至完成', async t => {
   assert.equal(res.status, 200)
   assert.deepEqual((await res.json()).data, [{ url: 'https://cdn.midjourney.com/job-1/0_0.png' }])
   assert.equal(calls.length, 4)
-  assert.equal(calls[1].body.prompt, prompt + ' --ar 4:3')
+  assert.equal(calls[1].body.prompt, prompt + ' --ar 4:3 --v 9')
   assert.deepEqual(calls[1].body.f, { mode: 'fast', private: true })
   assert.equal(calls[1].body.channelId, 'singleplayer_viewer')
   assert.deepEqual(calls[2].body.jobIds, ['job-1'])
@@ -206,8 +206,37 @@ test('多张构图和风格参考按顺序发送并分别统计数量', async t 
   const styles = ['https://example.org/c.png', 'https://example.org/d.png']
   const res = await request('images/generations', { prompt: 'lake', image_url: images, style_url: styles, async: true })
   assert.equal(res.status, 202)
-  assert.equal(calls[1].body.prompt, images.join(' ') + ' lake --sref ' + styles.join(' '))
+  assert.equal(calls[1].body.prompt, images.join(' ') + ' lake --v 9 --sref ' + styles.join(' '))
   assert.equal(calls[1].body.metadata.imagePrompts, 2)
   assert.equal(calls[1].body.metadata.imageReferences, 2)
   assert.equal((await request('images/generations', {prompt:'lake', image_url:[...images,'file:///tmp/x']})).status, 400)
+})
+
+test('默认 V9 按顺序提交四张人物参考，旧版单图兼容 V7', async t => {
+  const { request, calls } = await setup(t)
+  const urls = [1, 2, 3, 4].map(i => 'https://s.mj.run/' + i)
+  const generate = body => request('images/generations', { prompt: 'portrait', async: true, ...body })
+  assert.equal((await generate({ edit_urls: urls })).status, 202)
+  assert.equal(calls.at(-1).body.t, 'edit_diffusion')
+  assert.equal(calls.at(-1).body.prompt, 'portrait --v 8.2 --edit ' + urls.join(' '))
+  assert.equal(calls.at(-1).body.metadata.characterReferences, 4)
+  await generate({ omni_url: urls[0] })
+  assert.equal(calls.at(-1).body.prompt, 'portrait --v 7 --oref ' + urls[0])
+  await generate({ version: '8.2', edit_urls: urls.slice(0, 1) })
+  assert.equal(calls.at(-1).body.prompt, 'portrait --v 8.2 --edit ' + urls[0])
+  const count = calls.length
+  for (const body of [{ edit_urls: [...urls, urls[0]] }, { edit_urls: ['file:///tmp/a'] },
+    { edit_urls: urls, version: '7' }, { edit_urls: urls, omni_url: urls[0] },
+    { version: '9', omni_url: urls[0] }, { edit_urls: urls, tile: true }])
+    assert.equal((await generate(body)).status, 400)
+  assert.equal(calls.length, count)
+})
+
+test('提示词内 V9 多图参考也走网页的 V8.2 编辑模型', async t => {
+  const { request, calls } = await setup(t)
+  const prompt = 'portrait --version 9.0 --edit https://s.mj.run/a https://s.mj.run/b'
+  const res = await request('images/generations', { prompt, async: true })
+  assert.equal(res.status, 202)
+  assert.equal(calls.at(-1).body.t, 'edit_diffusion')
+  assert.equal(calls.at(-1).body.prompt, prompt.replace('--version 9.0', '--v 8.2'))
 })
