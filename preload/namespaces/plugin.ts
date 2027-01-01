@@ -1,4 +1,4 @@
-import type { PluginAccountState, RouteInfo, HttpOptionRequest, HttpOption } from '../../shared/plugin-http'
+import type { PluginAccountState, RouteInfo, QueueAction, TaskEntry, TaskScope, HttpOptionRequest, HttpOption } from '../../shared/plugin-http'
 import { ipcRenderer } from 'electron'
 import type { PluginMeta, PluginsDirInfo } from './types'
 
@@ -16,6 +16,9 @@ export function createPluginApi() {
     httpSend: (request: { requestId?: number; pageAction?: { page: string; action: string }; pluginId: string; method: string; path: string; headers: Record<string, string>; body: string | Uint8Array }):
       Promise<{ status: number; headers: Record<string, string>; text: string; bytes?: Uint8Array }> =>
       ipcRenderer.invoke('plugin:http-send', request),
+    httpTasks: (scope: TaskScope, action: QueueAction): Promise<{
+      id?: string; entries: TaskEntry[]; result?: { status: number; headers: Record<string, string>; text: string }
+    }> => ipcRenderer.invoke('plugin:http-tasks', scope, action),
     httpCancel: (): Promise<void> => ipcRenderer.invoke('plugin:http-cancel'),
     list: (): Promise<PluginMeta[]> => ipcRenderer.invoke('plugin:list'),
     getDir: (): Promise<PluginsDirInfo> => ipcRenderer.invoke('plugin:get-dir'),

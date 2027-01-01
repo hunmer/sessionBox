@@ -9,6 +9,7 @@ const props = defineProps<{
   field: HttpParam
   page?: string
   authorization?: string
+  revision?: number
 }>()
 const value = defineModel<string>()
 const options = ref<HttpOption[]>([])
@@ -38,7 +39,7 @@ async function refresh() {
   }
 }
 
-watch(() => props.page, (page, previous) => {
+watch([() => props.page, () => props.revision], ([page], [previous]) => {
   if (previous !== undefined && previous !== page) {
     options.value = []
   }

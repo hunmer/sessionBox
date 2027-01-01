@@ -2,7 +2,8 @@ import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { join } from 'node:path'
 import { pluginGateway } from '../services/plugin-gateway'
 import { sitePages } from '../services/plugin-accounts'
-import type { HttpOption, HttpOptionRequest } from '../../shared/plugin-http'
+import { createTaskQueue } from '../services/plugin-task-queue'
+import type { HttpOption, HttpOptionRequest, TaskScope, QueueAction } from '../../shared/plugin-http'
 import { webviewManager } from '../services/webview-manager'
 import { getSessionApiSettings, listPages } from '../services/store'
 
@@ -40,6 +41,37 @@ export function registerHttpDebug(currentPage?: (id: string) => Promise<string |
   ipcMain.handle('plugin:http-open', (_event, pluginId?: string) => open(pluginId))
 
   const origin = () => 'http://127.0.0.1:' + getSessionApiSettings().port
+  // 任务由主进程持有，关窗只释放前台请求和事件订阅。
+  let tasks: ReturnType<typeof createTaskQueue> | undefined
+  ipcMain.handle('plugin:http-tasks', async (event, scope: TaskScope, action: QueueAction) => {
+    if (!windows.has(event.sender)) throw new Error('仅限 HTTP 调试窗口')
+    const { pluginId, page, route } = scope
+    const plugin = pluginGateway.list().find(p => p.pluginId === pluginId)
+    const form = plugin?.metadata[route]?.form
+    if (!plugin || !form?.task?.concurrency || !route.startsWith('POST /') ||
+        !plugin.routes.includes('GET ' + form.task.path)) throw new Error('未注册后台任务接口')
+    tasks ??= createTaskQueue(async (target, path, body, signal) => {
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      if (target.page) headers.set('x-session-page', target.page)
+      const res = await fetch(origin() + pluginGateway.debugPath(target.pluginId, path), {
+        method: body === undefined ? 'GET' : 'POST', headers, body, redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(90000)])
+      })
+      return { status: res.status, text: await res.text(), headers: Object.fromEntries(res.headers) }
+    }, target => {
+      for (const sender of windows.keys()) {
+        if (!sender.isDestroyed()) sender.send('on:plugin-http-tasks', target)
+      }
+    })
+    let id: string | undefined
+    if (action.type === 'add') {
+      if (currentPage && ((await currentPage(pluginId)) ?? '') !== page) throw new Error('当前账号已变更，请重新确认')
+      id = tasks.add(scope, form, action.body)
+    } else if (action.type === 'stop') tasks.stop(scope, action.id)
+    else if (action.type === 'forget') tasks.forget(scope, action.id)
+    const result = action.type === 'result' ? tasks.result(scope, action.id) : undefined
+    return { id, entries: tasks.list(scope), result }
+  })
   const observers = new WeakSet<WebContents>()
   ipcMain.handle('plugin:http-list', ({ sender }) => {
     // 插件列表也需要感知异步注册的路由，但不授予调试窗口的代发权限。

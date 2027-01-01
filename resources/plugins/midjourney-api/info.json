@@ -2,7 +2,7 @@
   "id": "sessionbox.midjourney-api",
   "name": "Midjourney API Bridge",
   "version": "0.3.0",
-  "description": "在 SessionBox 中使用 Midjourney 生图、上传图片、分层合成、画笔重绘、变化、放大和扩图。",
+  "description": "在 SessionBox 中使用 Midjourney 生图，支持多图参考、后台任务和历史参数复用。",
   "author": {
     "name": "SessionBox"
   },
@@ -13,7 +13,6 @@
   ],
   "hasView": false,
   "defaultBehavior": {
-    "type": "httpDebug",
-    "workbench": "PLUGIN_SERVICE/"
+    "type": "httpDebug"
   }
 }

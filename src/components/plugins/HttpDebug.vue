@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { PluginAccountState, HttpParam, RouteInfo } from '../../../shared/plugin-http'
+import type { PluginAccountState, HttpParam, RouteInfo, TaskEntry } from '../../../shared/plugin-http'
 import { linkedValues, visible } from '@/lib/http-workflow'
 import { useHttpWorkflow, type FormAction } from './useHttpWorkflow'
 import HttpImageField from './HttpImageField.vue'
@@ -27,6 +27,11 @@ const error = ref('')
 const response = ref<Awaited<ReturnType<typeof api.httpSend>>>()
 const elapsed = ref(0)
 const accountRevision = ref(0)
+const optionsRevision = ref(0)
+function refreshAccountData() {
+  accountRevision.value++
+  optionsRevision.value++
+}
 const stream = ref('')
 const custom = ref(false)
 const requestId = ref(0)
@@ -87,9 +92,28 @@ const workflow = useHttpWorkflow(() => ({
   pluginId: id.value, route: selected.value, page: account.value, form: form.value,
   routes: plugin.value?.routes || [], authorization: authorization.value
 }))
-const { history, progress, uploading, seconds } = workflow
+const { history, progress, uploading, seconds, focus, focused, result: taskResult, queueError } = workflow
+const activeCount = computed(() => history.value.filter(row => row.active).length)
+function reuse(entry: TaskEntry) {
+  if (!entry.params || !form.value?.history?.reuse) return
+  const next = initialValues(fields.value)
+  fields.value.forEach((field, i) => {
+    if (managed(field) || !form.value?.history?.reuse?.includes(field.name)) next[i] = values.value[i]
+    else if (Object.hasOwn(entry.params!, field.name)) next[i] = JSON.parse(JSON.stringify(entry.params![field.name]))
+  })
+  values.value = next
+  revision.value++
+  error.value = ''
+}
+function inspect(entry: TaskEntry) {
+  if (entry.active || entry.id.startsWith('local-') && !entry.remoteId) {
+    clearResponse()
+    error.value = ''
+    focus.value = entry.id
+  } else void run({ entry })
+}
 const statusNames: Record<string, string> = {
-  submitted: '已提交', queued: '排队中', pending: '等待中', running: '生成中', processing: '处理中',
+  submitting: '提交中', stopped: '已停止', submitted: '已提交', queued: '排队中', pending: '等待中', running: '生成中', processing: '处理中',
   completed: '已完成', failed: '失败', error: '失败', cancelled: '已取消'
 }
 function cancel() {
@@ -180,10 +204,19 @@ async function run(action?: FormAction) {
     if (action) {
       if ('upload' in action) {
         const index = fields.value.findIndex(f => f.name === action.upload)
-        const url = await session.upload(action.upload, action.file)
-        if (seq === requestId.value && index >= 0) values.value[index] = url
+        const multi = fields.value[index]?.type === 'array'
+        const limit = form.value?.uploads?.[action.upload]?.maxFiles ?? 1
+        if (action.files.length + (multi ? values.value[index].length : 0) > limit) throw new Error('最多上传 ' + limit + ' 张图片')
+        for (const file of action.files) {
+          const url = await session.upload(action.upload, file)
+          if (seq !== requestId.value || index < 0) return
+          if (multi) values.value[index].push(url)
+          else values.value[index] = url
+        }
       } else {
-        const result = 'entry' in action ? await session.follow(action.entry, true) : await session.recent()
+        const result = 'entry' in action
+          ? await session.follow(action.entry, true)
+          : await session.recent()
         if (seq === requestId.value) response.value = result
       }
       return
@@ -223,6 +256,11 @@ async function run(action?: FormAction) {
     session.signal.throwIfAborted()
     sentPath.value = request.path
     const pageAction = pageTool.value ? { page: active?.value || '', action: path.value.slice(1) } : undefined
+    if (form.value?.task?.concurrency) {
+      if (typeof request.body !== 'string') throw new Error('后台任务需要 JSON 请求体')
+      await session.enqueue(request.body)
+      return
+    }
     const result = await api.httpSend({ pluginId, method: verb, requestId: seq, pageAction, ...request })
     if (seq !== requestId.value) return
     session.signal.throwIfAborted()
@@ -263,14 +301,15 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
 <template>
   <main class="flex flex-col h-screen bg-background text-foreground text-sm">
     <header class="flex flex-wrap items-center gap-3 border-b px-5 py-3">
-      <h1 class="font-semibold">插件 HTTP 调试</h1>
       <select v-model="id" aria-label="插件" :disabled="pending || !plugins.length" @change="switchPlugin">
         <option v-if="id && !plugin" :value="id">{{ id }}（未注册）</option>
         <option v-for="item in plugins" :key="item.pluginId" :value="item.pluginId">{{ item.pluginId }}</option>
       </select>
-      <PluginAccount v-if="plugin" :key="id" :plugin-id="id" :disabled="pending" @change="changeAccount" />
-      <Button variant="ghost" size="sm" :disabled="pending" @click="refresh"><RefreshCw class="size-4" />刷新</Button>
-      <Button v-if="plugin" variant="ghost" size="sm" @click="api.openLog(id)">查看日志</Button>
+      <PluginAccount v-if="plugin" :key="id" :plugin-id="id" :disabled="pending" @change="changeAccount" @refreshed="refreshAccountData" />
+      <div class="ml-auto flex shrink-0 items-center gap-3">
+        <Button variant="ghost" size="sm" :disabled="pending" @click="refresh"><RefreshCw class="size-4" />刷新</Button>
+        <Button v-if="plugin" variant="ghost" size="sm" @click="api.openLog(id)">查看日志</Button>
+      </div>
     </header>
     <HttpAccountDetails v-if="plugin?.routes.includes('GET /v1/sessionbox/account') && current?.value && !current.error"
       :plugin-id="id" :page="current.value" :revision="accountRevision" />
@@ -281,23 +320,27 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
           class="block w-full rounded-md p-2 text-left font-medium hover:bg-muted" :class="{ 'bg-accent': custom && route === selected }">
           {{ plugin.metadata[route].form?.title }}
         </button>
-        <div v-if="form?.history" class="border-b py-2 text-xs">
+        <div v-if="form?.history || form?.task?.concurrency" class="border-b py-2 text-xs">
           <div class="flex items-center justify-between p-2">
-            <span class="font-medium">结果历史</span>
-            <button v-if="form.history.path" class="text-primary" :disabled="pending" @click="run({ history: true })">站点作品</button>
+            <span class="font-medium">{{ activeCount ? '进行中 ' + activeCount : '结果历史' }}</span>
+            <button v-if="form.history?.path" class="text-primary" :disabled="pending" @click="run({ history: true })">站点作品</button>
           </div>
           <div class="max-h-52 overflow-auto">
-            <div v-for="entry in history" :key="entry.id" class="flex items-center gap-1">
-              <button :disabled="pending" :title="entry.id"
-                class="min-w-0 flex-1 p-2 text-left rounded-md hover:bg-muted" :class="{ 'bg-accent': progress?.id === entry.id }"
-                @click="run({ entry })">
+            <div v-for="entry in history" :key="entry.id" class="border-b last:border-0 pb-1">
+              <button :disabled="pending" :title="entry.remoteId || entry.id"
+                class="w-full p-2 text-left rounded-md hover:bg-muted" :class="{ 'bg-accent': progress?.id === entry.id || focus === entry.id }"
+                @click="inspect(entry)">
                 <span class="block truncate">{{ entry.title || entry.id }}</span>
                 <span class="flex justify-between text-muted-foreground mt-1">
-                  <span>{{ statusNames[entry.status] || entry.status }}</span>
+                  <span>{{ statusNames[entry.status] || entry.status }} {{ entry.percent != null ? entry.percent + '%' : '' }}</span>
                   {{ new Date(entry.time).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}
                 </span>
               </button>
-              <button class="p-1 text-muted-foreground hover:text-foreground" :disabled="pending" title="移除本地记录" aria-label="移除本地记录" @click="workflow.forget(entry.id)">×</button>
+              <div class="flex justify-between px-2 text-xs">
+                <button v-if="entry.params" class="text-primary" :disabled="pending" @click="reuse(entry)">复用参数</button>
+                <button v-if="entry.active" @click="workflow.stopTask(entry.id)">{{ entry.status === 'queued' ? '取消排队' : '停止跟踪' }}</button>
+                <button v-else class="text-muted-foreground" :disabled="pending" title="移除本地记录" @click="workflow.forget(entry.id)">移除</button>
+              </div>
             </div>
             <p v-if="!history.length" class="p-2 text-muted-foreground">暂无本地任务</p>
           </div>
@@ -336,6 +379,7 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
         <div v-if="info" class="flex items-center gap-3 text-xs">
           <strong v-if="!form && !pageTool" class="text-sm">{{ info.description || '请求参数' }}</strong>
           <div class="flex-1" />
+          <span v-if="form?.task?.concurrency" class="text-muted-foreground">后台执行 · 最多 {{ form.task.concurrency }} 项并行</span>
           <button v-if="formMode && fields.length" :disabled="pending" @click="reset()">恢复默认</button>
           <button v-if="formMode && fields.some(f => f.example != null)" class="text-primary" :disabled="pending" @click="reset(true)">填入示例</button>
           <Button v-if="form" variant="outline" size="sm" :disabled="pending" @click="custom = false">查看接口参数</Button>
@@ -350,9 +394,9 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
                 <div>{{ fields[i].description || fields[i].name }}{{ fields[i].required ? ' *' : '' }}</div>
                 <HttpImageField v-if="form.uploads?.[fields[i].name]" v-model="values[i]" :config="form.uploads[fields[i].name]"
                   :name="fields[i].name" :busy="pending" :uploading="uploading === fields[i].name"
-                  @upload="run({ upload: fields[i].name, file: $event })" />
+                  @upload="run({ upload: fields[i].name, files: $event })" />
                 <HttpSelect v-else-if="fields[i].options && !managed(fields[i])" v-model="values[i]" :plugin-id="id" :route="selected"
-                  :field="fields[i]" :page="account" :authorization="authorization" />
+                  :field="fields[i]" :page="account" :authorization="authorization" :revision="optionsRevision" />
                 <HttpField v-else-if="!managed(fields[i])" v-model="values[i]" :name="fields[i].name" :field="fields[i]" />
               </div>
             </div>
@@ -369,7 +413,7 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
             </div>
             <div class="min-w-0">
               <HttpSelect v-if="field.options && !managed(field)" v-model="values[i]" :plugin-id="id" :route="selected" :field="field"
-                :page="field.options.source === 'route' ? account : undefined" :authorization="authorization" />
+                :page="field.options.source === 'route' ? account : undefined" :authorization="authorization" :revision="optionsRevision" />
               <HttpField v-else-if="!managed(field)" v-model="values[i]" :name="field.name" :field="field" />
               <div v-if="field.default != null || field.min != null || field.max != null" class="mt-1 flex gap-3 text-[11px] text-muted-foreground">
                 <span v-if="field.default != null">默认 {{ Array.isArray(field.default) ? field.default.join('、') : field.default }}</span>
@@ -390,8 +434,15 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); cancelAnimationFrame(frame) }
           <span v-if="progress.percent != null">{{ progress.percent }}%</span>
           <span class="select-text text-muted-foreground truncate">任务 {{ progress.id }}</span>
         </div>
-        <HttpResponse :limit="progress?.count" :key="requestId" :plugin-id="id" :page="account" :route="selected" :image-route="info?.imageRoute" :response="response" :stream="stream" :pending="pending" :path="sentPath || path"
-          :elapsed="elapsed" :error="error" />
+        <div v-if="focused" role="status" class="flex gap-3 items-center text-xs">
+          <strong>{{ statusNames[focused.status] || focused.status }}</strong>
+          <span v-if="focused.active" class="text-muted-foreground">关闭调试窗口后继续运行</span>
+          <progress v-if="focused.active" :value="focused.percent" max="100" class="h-2 flex-1" />
+          <span v-if="focused.percent != null">{{ focused.percent }}%</span>
+          <span class="select-text truncate text-muted-foreground">{{ focused.remoteId || focused.title }}</span>
+        </div>
+        <HttpResponse :limit="focused?.count || progress?.count" :key="requestId + focus" :plugin-id="id" :page="account" :route="selected" :image-route="info?.imageRoute" :response="taskResult || response" :stream="stream" :pending="pending || !!focused?.active" :path="sentPath || path"
+          :elapsed="taskResult ? undefined : elapsed" :error="error || queueError || focused?.error || ''" />
       </section>
     </div>
   </main>

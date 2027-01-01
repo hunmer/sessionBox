@@ -1,9 +1,10 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
-import type { HttpForm } from '../../../shared/plugin-http'
-import { historyKey, mergeHistory, jsonResult, pollTask, uploadImage, type TaskEntry } from '@/lib/http-workflow'
+import type { HttpForm, TaskEntry, TaskScope } from '../../../shared/plugin-http'
+import { jsonResult, pollTask } from '../../../shared/http-task'
+import { historyKey, mergeHistory, uploadImage } from '@/lib/http-workflow'
 
 type RequestResult = Awaited<ReturnType<typeof window.api.plugin.httpSend>>
-export type FormAction = { entry: TaskEntry } | { history: true } | { upload: string; file: File }
+export type FormAction = { entry: TaskEntry } | { history: true } | { upload: string; files: File[] }
 
 export function useHttpWorkflow(context: () => {
   pluginId: string; page: string; route: string; routes: string[]; form?: HttpForm; authorization: string
@@ -11,7 +12,7 @@ export function useHttpWorkflow(context: () => {
   const history = ref<TaskEntry[]>([])
   const key = computed(() => {
     const { pluginId, page, route, form } = context()
-    return form?.history ? historyKey(pluginId, route, page) : ''
+    return form?.history || form?.task?.concurrency ? historyKey(pluginId, route, page) : ''
   })
   function read() {
     try {
@@ -19,13 +20,79 @@ export function useHttpWorkflow(context: () => {
       return Array.isArray(rows) ? rows.filter(row => typeof row?.id === 'string') as TaskEntry[] : []
     } catch { return [] }
   }
-  function sync() { history.value = key.value ? read() : [] }
-  function forget(id: string) {
-    history.value = history.value.filter(item => item.id !== id)
-    try { localStorage.setItem(key.value, JSON.stringify(read().filter(item => item.id !== id))) } catch { /* 仅影响本窗口 */ }
+  const tasks = window.api.plugin.httpTasks
+  const focus = ref('')
+  const focused = computed(() => history.value.find(entry => entry.id === focus.value))
+  const result = ref<RequestResult>()
+  const queueError = ref('')
+  const scope = computed(() => {
+    const { pluginId, route, page } = context()
+    return { pluginId, route, page }
+  })
+  let revision = 0
+  function persist(rows: TaskEntry[]) {
+    history.value = rows
+    try { localStorage.setItem(key.value, JSON.stringify(rows)) } catch { /* 保留内存中的任务 */ }
   }
-  watch(key, sync, { immediate: true, flush: 'sync' })
-  window.addEventListener('storage', sync)
+  async function sync(initial = false) {
+    const seq = ++revision
+    const form = context().form
+    if (!form?.task?.concurrency) {
+      history.value = key.value ? read() : []
+      return
+    }
+    try {
+      const { entries } = await tasks(scope.value, { type: 'list' })
+      if (seq !== revision) return
+      const ids = new Set(entries.map(item => item.id))
+      const older = read().filter(item => !ids.has(item.id)).map(item =>
+        item.active ? { ...item, status: 'stopped', active: false } : item)
+      const all = [...entries, ...older]
+      const active = all.filter(item => item.active)
+      const finished = all.filter(item => !item.active).slice(0, form.history?.limit ?? 20)
+      const rows = [...active, ...finished]
+      if (form.history) persist(rows)
+      else history.value = rows
+      if (initial && entries.length && !focus.value) focus.value = entries[0].id
+    } catch (error) {
+      if (seq === revision) queueError.value = String(error)
+    }
+  }
+  watch(key, () => {
+    history.value = []
+    focus.value = queueError.value = ''
+    void sync(true)
+  }, { immediate: true })
+  const unsubscribe = window.api.on('plugin-http-tasks', value => {
+    const target = value as TaskScope
+    if (key.value === historyKey(target.pluginId, target.route, target.page)) void sync()
+  })
+  watch([key, focus, () => focused.value?.active], async (_, __, cleanup) => {
+    result.value = undefined
+    const entry = focused.value
+    if (!entry || entry.active || !context().form?.task?.success.includes(entry.status)) return
+    let stale = false
+    cleanup(() => { stale = true })
+    try {
+      const reply = await tasks(scope.value, { type: 'result', id: entry.id })
+      if (!stale) result.value = reply.result
+    } catch (error) { if (!stale) queueError.value = String(error) }
+  })
+  function onStorage(e: StorageEvent) {
+    if (e.key === key.value && !context().form?.task?.concurrency) history.value = read()
+  }
+  window.addEventListener('storage', onStorage)
+  async function forget(id: string) {
+    const previous = key.value
+    persist(history.value.filter(item => item.id !== id))
+    if (context().form?.task?.concurrency) {
+      await tasks(scope.value, { type: 'forget', id })
+      if (previous === key.value) void sync()
+    }
+  }
+  async function stopTask(id: string) {
+    await tasks(scope.value, { type: 'stop', id })
+  }
   const progress = ref<{ id: string; status: string; percent?: number; count?: number }>()
   const uploading = ref('')
   const seconds = ref(0)
@@ -33,10 +100,11 @@ export function useHttpWorkflow(context: () => {
   function stop() { controller?.abort() }
   function clear() {
     stop()
+    focus.value = queueError.value = ''
     progress.value = undefined
     uploading.value = ''
   }
-  onUnmounted(() => { stop(); window.removeEventListener('storage', sync) })
+  onUnmounted(() => { stop(); revision++; unsubscribe(); window.removeEventListener('storage', onStorage) })
 
   function begin() {
     const { pluginId, page, routes, form, authorization } = context()
@@ -95,7 +163,7 @@ export function useHttpWorkflow(context: () => {
       seconds.value = 0
       const ticker = setInterval(() => { seconds.value = Math.floor((Date.now() - start) / 1000) }, 1000)
       try {
-        return await pollTask(task, entry.id, get, update, signal, resume)
+        return await pollTask(task, entry.remoteId || entry.id, get, update, signal, resume)
       } finally { clearInterval(ticker) }
     }
     async function submitted(result: RequestResult, inputs: Record<string, unknown>) {
@@ -109,7 +177,13 @@ export function useHttpWorkflow(context: () => {
       return follow({ id: String(id), time: Date.now(), status: data[task.status ?? 'status'] || 'submitted',
         title, count: count || undefined }, false)
     }
-    return { upload, recent, checkTask, follow, submitted, signal }
+    async function enqueue(body: string) {
+      const { id } = await tasks(scope.value, { type: 'add', body })
+      if (signal.aborted || !id) return
+      focus.value = id
+      await sync()
+    }
+    return { upload, recent, checkTask, follow, submitted, enqueue, signal }
   }
-  return { history, progress, uploading, seconds, forget, begin, clear, stop }
+  return { history, progress, uploading, seconds, forget, begin, clear, stop, focus, focused, stopTask, result, queueError }
 }

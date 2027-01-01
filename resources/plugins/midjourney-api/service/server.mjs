@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { submission, uploadInput } from './parameters.mjs'
 import http from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -24,14 +23,6 @@ function createHandler({ bridge, log, interval = 3000 }) {
       res.end(JSON.stringify(data))
     }
     const get = req.method === 'GET'
-    if (get && path === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY' })
-      return res.end(readFileSync(new URL('../demo.html', import.meta.url)))
-    }
-    if (get && path === '/editor.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
-      return res.end(readFileSync(new URL('../editor.js', import.meta.url)))
-    }
     if (get && path === '/health') return json({ status: 'ok', service: 'midjourney-api' })
     if (get && path === '/v1/models')
       return json({ object: 'list', data: [{ id: 'midjourney', object: 'model', owned_by: 'midjourney/image', created: 0 }] })
@@ -112,7 +103,6 @@ export function createRoutes({ bridgeUrl, bridgeToken }) {
   return Object.fromEntries([
     'GET /health', 'GET /v1/models', 'GET /v1/sessionbox/pages', 'GET /v1/images/history',
     'GET /v1/images/jobs/:id', 'GET /v1/images/files/:id/:index',
-    'POST /v1/images/edits', 'POST /v1/images/generations', 'POST /v1/images/uploads',
-    'GET /', 'GET /editor.js'
+    'POST /v1/images/edits', 'POST /v1/images/generations', 'POST /v1/images/uploads'
   ].map(key => [key, handle]))
 }

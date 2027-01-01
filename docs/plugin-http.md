@@ -85,11 +85,11 @@ context.http.route('POST', '/v1/images/generations', generate, {
 
 `fields` 按名称引用 `params`，顺序决定排版。表单复用参数校验、动态选项和请求序列化。未列出的字段沿用当前值或默认值，必填字段应显示或由宿主提供。切换到同一接口的标准参数表单会保留已填内容。
 
-需要额外编辑器时，可在 `defaultBehavior` 里用 `workbench` 指定插件页面地址，在 `form.workbenchLabel` 中指定按钮文字。参见 `resources/plugins/midjourney-api/main.js`。
+需要额外编辑器时，可在 `defaultBehavior` 里用 `workbench` 指定插件页面地址，在 `form.workbenchLabel` 中指定按钮文字。只使用统一表单时省略这两项。
 
 ### 图片上传、参数联动和异步任务
 
-以下配置放在路由的 `form` 内。示例复用 Midjourney 已注册的上传、查询和历史接口，完整字段声明见 `resources/plugins/midjourney-api/main.js`。
+以下配置放在路由的 `form` 内。示例复用 Midjourney 已注册的上传、查询和历史接口，完整字段声明见 `resources/plugins/midjourney-api/main.js`。多图字段在路由的 `params` 里声明为 `{ name: 'image_url', type: 'array', items: { type: 'string' } }`，对应的处理函数需要接受 URL 数组。
 
 ```js
 form: {
@@ -102,23 +102,34 @@ form: {
   uploads: {
     image_url: {
       path: '/v1/images/uploads', field: 'image', result: 'url',
-      accept: ['image/png', 'image/jpeg', 'image/webp'], maxMB: 12
+      accept: ['image/png', 'image/jpeg', 'image/webp'], maxMB: 12, maxFiles: 4
     }
   },
   showWhen: { image_weight: { field: 'image_url' } },
   task: {
-    submit: { async: true }, path: '/v1/images/jobs/:id',
+    concurrency: 2, submit: { async: true }, path: '/v1/images/jobs/:id',
     success: ['completed'], failure: ['failed', 'cancelled', 'error'],
     retryNotFound: 4, countField: 'n'
   },
-  history: { path: '/v1/images/history', limit: 20, titleField: 'prompt' }
+  history: {
+    path: '/v1/images/history', limit: 20, titleField: 'prompt',
+    reuse: ['prompt', 'n', 'image_url', 'image_weight']
+  }
 }
 ```
 
-- `uploads` 为字符串字段添加拖放和文件选择。宿主校验类型与大小，将 Data URL 放入 `field` 指定的 JSON 字段，POST 到上传路由，从返回的 `result` 字段取回 HTTP(S) 地址。用户也能直接粘贴地址。
+- `uploads` 为字符串字段或字符串数组添加拖放和文件选择。数组按文件顺序逐一上传，`maxFiles` 限制总张数。某张失败时保留已上传的图片。宿主校验类型与大小，将 Data URL 放入 `field` 指定的 JSON 字段，POST 到上传路由，从返回的 `result` 字段取回 HTTP(S) 地址。用户也能直接粘贴地址。
 - `showWhen` 默认判断依赖字段是否非空。也可以写成 `{ field: 'mode', equals: 'custom' }`。隐藏时保留草稿并省略请求值。联动字段应声明为可选。
 - `task.submit` 覆盖业务表单中的同名参数，需先在路由 `params` 中声明。标准 HTTP 模式仍可独立测试同步和异步调用。任务编号、状态和百分比默认读取 `id`、`status`、`progress`，可通过同名配置更改字段名。百分比为 0 到 100 的数字，未提供时仅显示状态和等待时间。默认每 3000 毫秒查询一次，最多 150 次，可用 `intervalMs`、`attempts` 调整。`retryNotFound` 控制刚提交时可容忍的 404 次数。`countField` 控制预览数量，原始响应保留完整内容。
-- `history` 按插件、路由、账号分别在本机保存最近的任务编号、时间、状态、预览数量和指定标题字段的前 80 个字符。不要用凭据字段作为标题。未保存图片或完整请求。点击记录会重新查询该任务，不重复提交。停止查询或关闭窗口不会撤销远端任务。移除记录只影响本地列表。配置 `history.path` 后，可以通过「站点作品」查询该账号的远端历史，查询参数为 `limit`。
+- `history` 按插件、路由、账号分别在本机保存最近的任务编号、时间、状态、预览数量和指定标题字段的前 80 个字符。不要用凭据字段作为标题。配置 `reuse` 后，还会保存所列字段的提交值，包括参考图 URL。不要声明密钥等敏感字段。本地不保存图片文件。点击「复用参数」仅填表，账号保持不变。点击历史记录会查询对应任务，不重复提交。停止查询或关闭窗口不会撤销远端任务。移除记录只影响本地列表。配置 `history.path` 后，可以通过「站点作品」查询该账号的远端历史，查询参数为 `limit`。
+
+### 后台并行队列
+
+为异步 JSON POST 表单设置 `task.concurrency` 即可启用主进程队列，支持 1 到 8 个并发任务。宿主按插件、路由和账号分别排队，使用提交时的账号和参数。后台请求使用 JSON 和 `x-session-page`，不会保留前台手填的鉴权头。未配置并发数的表单沿用前台轮询。
+
+- Midjourney 每个账号最多同时执行两个任务。构图、风格各支持四张参考图，主体支持一张。
+- 关闭调试窗口不影响已经入队的任务。重开后可查看排队、进行中和已完成任务。排队中的任务可以取消，已提交的任务停止跟踪后，远端仍可能生成并计费。
+- 整个 SessionBox 退出时队列停止。已同步至本机历史的远端任务可以重新查询，未提交的任务不会自动重发。
 
 ## 预览和账号信息
 

@@ -40,9 +40,11 @@ export interface HttpUpload {
   result: string
   accept: string[]
   maxMB: number
+  maxFiles?: number
 }
 
 export interface HttpTask {
+  concurrency?: number
   submit: Record<string, string | number | boolean>
   path: string
   id?: string
@@ -60,7 +62,7 @@ export interface HttpForm {
   uploads?: Record<string, HttpUpload>
   showWhen?: Record<string, { field: string; equals?: string | number | boolean }>
   task?: HttpTask
-  history?: { path?: string; limit: number; titleField?: string }
+  history?: { path?: string; limit: number; titleField?: string; reuse?: string[] }
   title: string
   submit?: string
   workbenchLabel?: string
@@ -82,3 +84,19 @@ export interface PluginAccountState {
   error?: string
   tab: boolean
 }
+
+export type TaskScope = { pluginId: string; page: string; route: string }
+export type TaskEntry = {
+  id: string
+  remoteId?: string
+  status: string
+  time: number
+  title?: string
+  count?: number
+  active?: boolean
+  percent?: number
+  params?: Record<string, unknown>
+  error?: string
+}
+export type QueueAction = { type: 'list' } | { type: 'add'; body: string } |
+  { type: 'stop' | 'forget' | 'result'; id: string }

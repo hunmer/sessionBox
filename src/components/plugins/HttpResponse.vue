@@ -10,7 +10,7 @@ const props = defineProps<{
   pending: boolean
   error: string
   path: string
-  elapsed: number
+  elapsed?: number
   limit?: number
   pluginId: string
   route: string
@@ -66,7 +66,7 @@ const renderers = {
     <span v-if="pending" class="ml-auto text-xs text-muted-foreground">{{ stream ? '流式接收中…' : '请求中…' }}</span>
     <template v-else-if="response">
       <strong class="ml-auto" :class="response.status >= 400 ? 'text-destructive' : 'text-emerald-600'">HTTP {{ response.status }}</strong>
-      <span class="text-xs text-muted-foreground">{{ elapsed }} ms</span>
+      <span v-if="elapsed != null" class="text-xs text-muted-foreground">{{ elapsed }} ms</span>
     </template>
   </div>
   <div class="flex-1 min-h-0 overflow-auto select-text break-words space-y-3">

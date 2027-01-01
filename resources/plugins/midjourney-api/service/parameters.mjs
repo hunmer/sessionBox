@@ -13,6 +13,12 @@ function reference(url) {
   return url
 }
 
+function references(value) {
+  const urls = Array.isArray(value) ? value : value ? [value] : []
+  check(urls.length <= 4, '每类最多 4 张参考图')
+  return urls.map(reference)
+}
+
 function buildPrompt(body) {
   let prompt = typeof body.prompt === 'string' && body.prompt.trim()
   check(prompt, '缺少 prompt')
@@ -20,7 +26,9 @@ function buildPrompt(body) {
     if (new RegExp(`(?:^|\\s)--(?:${flag}|${alias})(?:\\s|$)`, 'i').test(prompt)) return
     prompt += ' --' + flag + (value === true ? '' : ' ' + value)
   }
-  if (body.image_url) prompt = reference(body.image_url) + ' ' + prompt
+  const images = references(body.image_url)
+  const styles = references(body.style_url)
+  if (images.length) prompt = images.join(' ') + ' ' + prompt
   if (body.aspect_ratio) {
     check(/^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(body.aspect_ratio), '比例应为宽:高')
     append('ar', body.aspect_ratio, 'aspect')
@@ -50,7 +58,7 @@ function buildPrompt(body) {
     append('q', body.quality, 'quality')
   }
   if (body.image_weight != null) append('iw', number(body.image_weight, 0, 3, 'image_weight'))
-  if (body.style_url) append('sref', reference(body.style_url))
+  if (styles.length) append('sref', styles.join(' '))
   if (body.omni_url) append('oref', reference(body.omni_url))
   if (body.negative_prompt) append('no', body.negative_prompt)
   for (const flag of ['raw', 'tile', 'hd', 'draft']) if (body[flag] === true) append(flag, true)
@@ -105,6 +113,6 @@ export function submission(body, editing) {
   check(!body.response_format || body.response_format === 'url', '仅支持 url')
   check(!body.speed || ['fast', 'relax', 'turbo'].includes(body.speed), '无效的速度')
   const payload = editing ? edit(body) : { t: 'imagine', prompt: buildPrompt(body) }
-  return { payload, speed: body.speed, images: Number(!!body.image_url),
-    styles: Number(!!body.style_url), characters: Number(!!body.omni_url) }
+  return { payload, speed: body.speed, images: references(body.image_url).length,
+    styles: references(body.style_url).length, characters: Number(!!body.omni_url) }
 }

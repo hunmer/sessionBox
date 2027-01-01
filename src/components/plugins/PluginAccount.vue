@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { RefreshCw, UserRound } from 'lucide-vue-next'
+import { Check, RefreshCw, UserRound } from 'lucide-vue-next'
 import type { PluginAccountState } from '../../../shared/plugin-http'
 
 const props = defineProps<{ pluginId: string; disabled?: boolean }>()
-const emit = defineEmits<{ change: [state: PluginAccountState | null] }>()
+const emit = defineEmits<{ change: [state: PluginAccountState | null]; refreshed: [] }>()
 const state = ref<PluginAccountState | null>(null)
 const busy = ref(false)
+const refreshed = ref(false)
+let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 const error = ref('')
 let disposed = false
 function update(account: PluginAccountState | null) {
@@ -14,12 +16,20 @@ function update(account: PluginAccountState | null) {
   error.value = ''
   emit('change', account)
 }
-async function refresh(choice?: string) {
+async function refresh(choice?: string, manual = false) {
   if (busy.value || !props.pluginId) return
   busy.value = true
+  refreshed.value = false
+  clearTimeout(feedbackTimer)
   try {
     const account = await window.api.plugin.account(props.pluginId, choice)
-    if (!disposed) update(account)
+    if (disposed) return
+    update(account)
+    if (manual) {
+      emit('refreshed')
+      refreshed.value = true
+      feedbackTimer = setTimeout(() => { refreshed.value = false }, 1200)
+    }
   } catch (e) {
     error.value = String(e)
   } finally { busy.value = false }
@@ -34,6 +44,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   disposed = true
+  clearTimeout(feedbackTimer)
   stop()
   window.removeEventListener('focus', focus)
 })
@@ -49,8 +60,11 @@ onUnmounted(() => {
       <option v-if="state.selected && !state.pages.some(p => p.value === state?.selected)" :value="state.selected" disabled>页面已失效</option>
       <option v-for="page in state.pages" :key="page.value" :value="page.value">{{ page.label }}</option>
     </select>
-    <button type="button" title="刷新账号页面" :disabled="busy || disabled" @click="refresh()">
-      <RefreshCw class="size-3.5" :class="{ 'animate-spin': busy }" />
+    <button type="button" title="刷新账号页面" aria-label="刷新账号页面" :aria-busy="busy"
+      class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+      :disabled="busy || disabled" @click="refresh(undefined, true)">
+      <Check v-if="refreshed" class="size-4 text-emerald-600" />
+      <RefreshCw v-else class="size-4" :class="{ 'animate-spin': busy }" />
     </button>
     <span v-if="error || state?.error" class="truncate text-destructive" :title="error || state?.error">{{ error || state?.error }}</span>
   </div>

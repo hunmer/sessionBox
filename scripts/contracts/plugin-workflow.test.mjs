@@ -7,7 +7,10 @@ const plugin = createRequire(import.meta.url)('../../resources/plugins/midjourne
 let routes
 plugin.activate({ http: { mount(factory) { routes = factory({}) } } })
 const { form, params } = routes['POST /v1/images/generations']
-const workflow = () => load('src/lib/http-workflow.ts')
+const workflow = () => {
+  const task = load('shared/http-task.ts')
+  return { ...task, ...load('src/lib/http-workflow.ts', { '../../shared/http-task': task }) }
+}
 
 test('生图声明复用已注册路由，权重随参考图联动，隐藏字段不提交，普通接口保持同步默认', () => {
   assert.ok(routes['GET ' + form.task.path])
@@ -69,4 +72,13 @@ test('历史按账号分开，任务去重、限量并保留最近更新', () =>
   const items = mergeHistory([{id:'b'},{id:'a'}],{id:'a',status:'completed'},2)
   assert.deepEqual(items.map(i=>i.id),['a','b'])
   assert.deepEqual(mergeHistory(items,{id:'c'},2).map(i=>i.id),['c','a'])
+})
+
+test('MJ 仅使用统一生图表单，保留编辑 API，不注册旧编辑器', () => {
+  const info = createRequire(import.meta.url)('../../resources/plugins/midjourney-api/info.json')
+  assert.deepEqual(info.defaultBehavior, { type: 'httpDebug' })
+  assert.equal(form.workbenchLabel, undefined)
+  assert.equal(routes['GET /'], undefined)
+  assert.equal(routes['GET /editor.js'], undefined)
+  assert.ok(routes['POST /v1/images/edits'])
 })

@@ -199,3 +199,15 @@ test('V8.1 缩放扩图居中放置源图', async t => {
   assert.ok(rect[0] > 0 && rect[1] > 0)
   assert.match(calls.at(-1).body.prompt, /--v 8\.1 /)
 })
+
+test('多张构图和风格参考按顺序发送并分别统计数量', async t => {
+  const { request, calls } = await setup(t)
+  const images = ['https://example.org/a.png', 'https://example.org/b.png']
+  const styles = ['https://example.org/c.png', 'https://example.org/d.png']
+  const res = await request('images/generations', { prompt: 'lake', image_url: images, style_url: styles, async: true })
+  assert.equal(res.status, 202)
+  assert.equal(calls[1].body.prompt, images.join(' ') + ' lake --sref ' + styles.join(' '))
+  assert.equal(calls[1].body.metadata.imagePrompts, 2)
+  assert.equal(calls[1].body.metadata.imageReferences, 2)
+  assert.equal((await request('images/generations', {prompt:'lake', image_url:[...images,'file:///tmp/x']})).status, 400)
+})
