@@ -83,6 +83,7 @@ import {
   setTabImplementation
 } from '../services/store'
 import type { Container, Group, Bookmark as BookmarkType, Workspace, BookmarkFolder, Page, PasswordEntry, SearchEngine } from '../services/store'
+import { registerMediaHandlers } from './media'
 import { registerTabIpcHandlers } from './tab'
 import { registerProxyIpcHandlers } from './proxy'
 import { registerUpdaterIpc } from './updater'
@@ -101,6 +102,7 @@ import { isDefaultBrowser, setDefaultBrowser } from '../services/default-browser
 import { listSkills, searchSkill, readSkill, writeSkill, deleteSkill } from '../services/skill-store'
 import { registerDebuggerIpcHandlers } from './debugger'
 import { registerSiteDataIpc } from './site-data'
+import { registerDataIpc } from './data'
 import { registerSyncIpc } from './sync'
 import { getCachedIconPath } from '../services/favicon-cache'
 import { getExternalAuthProfileDirs } from '../services/external-auth-cdp'
@@ -851,6 +853,7 @@ export function registerIpcHandlers(): void {
   registerContainerIpc()
   registerPageIpc()
   registerProxyIpcHandlers()
+  registerMediaHandlers()
   registerTabIpcHandlers()
   registerUpdaterIpc()
   registerExtensionHandlers()
@@ -873,5 +876,6 @@ export function registerIpcHandlers(): void {
   registerSystemIpc()
   registerDebuggerIpcHandlers()
   registerSiteDataIpc()
+  registerDataIpc()
   registerSyncIpc()
 }

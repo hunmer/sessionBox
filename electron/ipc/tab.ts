@@ -1,3 +1,4 @@
+import type { DeviceResize } from '../../shared/device-profiles'
 import { isGoogleAuthUrl } from '../../shared/google-login'
 import type { PageShareAction, ScreenshotPreviewAction } from '../../shared/models'
 import { chooseGoogleLogin } from '../services/webview/events'
@@ -264,6 +265,11 @@ export function registerTabIpcHandlers(): void {
     webviewManager.goForward(tabId)
   })
 
+  ipcMain.handle('tab:getDevice', (_e, tabId: string) => webviewManager.getDevice(tabId))
+  ipcMain.handle('tab:selectDevice', (_e, tabId: string, id: string) => webviewManager.selectDevice(tabId, id))
+  ipcMain.handle('tab:resizeDevice', (_e, tabId: string, change: DeviceResize) =>
+    webviewManager.resizeDevice(tabId, change))
+
   ipcMain.handle('tab:reload', (_e, tabId: string) => {
     webviewManager.reload(tabId)
   })
@@ -278,6 +284,17 @@ export function registerTabIpcHandlers(): void {
 
   ipcMain.handle('tab:zoomOut', (_e, tabId: string) => {
     webviewManager.zoomOut(tabId)
+  })
+
+  ipcMain.handle('tab:findInPage', (_e, tabId: string, text: string, direction?: 'next' | 'previous') => {
+    const wc = webviewManager.getWebContents(tabId)
+    if (!wc) return null
+    if (!text) {
+      wc.stopFindInPage('clearSelection')
+      return null
+    }
+    // Electron 的 findNext 为 true 时开始新的查找会话。
+    return wc.findInPage(text, { findNext: !direction, forward: direction !== 'previous' })
   })
 
   ipcMain.handle('tab:zoomReset', (_e, tabId: string) => {

@@ -1,4 +1,5 @@
-import { app, ipcMain, dialog, screen, webContents } from 'electron'
+import { getActionPresetDir, parseRecordingLink, portablePreset, confirmRecordingImport, resolveRecordingImport } from '../services/recording-links'
+import { clipboard, ipcMain, dialog, screen, webContents } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import type { WorkflowCheckpoint } from '../services/workflow'
 import type { WorkflowPreset, WorkflowResume } from '../../shared/workflow'
@@ -24,10 +25,6 @@ let activePlayId: string | null = null
 function sendDebuggerEvent(channel: string, ...args: unknown[]) {
   const mainWindow = webviewManager.getMainWindow()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`on:${channel}`, ...args)
-}
-
-function getActionPresetDir(): string {
-  return join(app.getPath('userData'), 'action-presets')
 }
 
 function sanitizePresetName(name: string): string {
@@ -370,6 +367,37 @@ export function registerDebuggerIpcHandlers(): void {
     }
     await writeFile(filePath, JSON.stringify(payload, null, 2), 'utf-8')
     return { success: true, item: { id, name: safeName, createdAt: now, updatedAt: now, stepCount: run.steps.length, path: filePath } }
+  })
+
+  ipcMain.handle('debugger:share-action-preset', async (_e, id: string) => {
+    if (!isValidPresetId(id)) return { success: false, error: '录制 ID 无效' }
+    try {
+      const raw = await readFile(join(getActionPresetDir(), id + '.json'), 'utf8')
+      const preset = portablePreset(JSON.parse(raw))
+      const payload = JSON.stringify({ action: 'importRecording', preset })
+      await clipboard.writeText('sessionbox://json?data=' + encodeURIComponent(payload))
+      return { success: true }
+    } catch {
+      return { success: false, error: '无法复制录制，请检查录制内容和剪贴板权限' }
+    }
+  })
+
+  ipcMain.handle('debugger:resolve-recording-import', (event, id: string, accepted: boolean) => {
+    const win = webviewManager.getMainWindow()
+    if (win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame) {
+      resolveRecordingImport(win, id, accepted)
+    }
+  })
+
+  ipcMain.handle('debugger:import-action-preset', async () => {
+    try {
+      const payload = parseRecordingLink((await clipboard.readText()).trim())
+      const win = webviewManager.getMainWindow()
+      if (win && !win.isDestroyed() && payload) return confirmRecordingImport(win, payload)
+      return { success: false, error: '剪贴板中没有有效的 SessionBox 录制链接' }
+    } catch {
+      return { success: false, error: '剪贴板中没有有效的 SessionBox 录制链接' }
+    }
   })
 
   ipcMain.handle('debugger:list-action-presets', async () => {

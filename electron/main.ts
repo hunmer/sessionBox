@@ -7,6 +7,7 @@ import { initProcmConsole, shutdownProcmConsole } from './services/procm'
 import { initFileLogger } from './services/logger'
 import { setupUserAgent, installClientHintsRewrite } from './utils/user-agent'
 import { migrateBookmarksAndPasswords } from './services/migration'
+import { confirmRecordingImport } from './services/recording-links'
 import { registerIpcHandlers } from './ipc'
 import { registerProfileIpcHandlers } from './ipc/profile'
 import { registerDownloadIpcHandlers } from './ipc/download'
@@ -97,13 +98,15 @@ if (process.platform === 'win32') {
 }
 
 /** 处理 sessionbox:// 协议 URL */
-const pendingProtocolUrls: string[] = []
+const pendingProtocolUrls = new Set<string>()
+const startupProtocol = process.argv.find(arg => arg.startsWith('sessionbox://'))
+if (startupProtocol) pendingProtocolUrls.add(startupProtocol)
 
-function handleProtocolUrl(url: string): void {
+function handleProtocolUrl(url: string, loaded = false): void {
   try {
-    const win = BrowserWindow.getAllWindows()[0]
-    if (!win || win.webContents.isLoading()) {
-      pendingProtocolUrls.push(url)
+    const win = webviewManager.getMainWindow()
+    if (!win || win.isDestroyed() || (!loaded && win.webContents.isLoading())) {
+      pendingProtocolUrls.add(url)
       return
     }
     const parsed = new URL(url)
@@ -119,7 +122,15 @@ function handleProtocolUrl(url: string): void {
     } else if (parsed.host === 'json') {
       const rawData = parsed.searchParams.get('data')
       if (!rawData) return
-      const data = JSON.parse(rawData) as { action?: unknown; pageId?: unknown; mode?: unknown }
+      const data = JSON.parse(rawData) as { action?: unknown; pageId?: unknown; mode?: unknown; preset?: unknown }
+      if (data?.action === 'importRecording') {
+        if (parsed.pathname && parsed.pathname !== '/') return
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+        void confirmRecordingImport(win, data)
+        return
+      }
       if (data.action !== 'openPage' || typeof data.pageId !== 'string') return
       const mode = data.mode
       if (mode !== 'app' && mode !== 'window' && mode !== 'taskbar-desktop' && mode !== 'taskbar-mobile') return
@@ -137,8 +148,8 @@ function handleProtocolUrl(url: string): void {
         win.webContents.send('on:tray:openInApp', page.id)
       }
     }
-  } catch (e) {
-    console.error('协议 URL 解析失败', e)
+  } catch {
+    console.error('协议 URL 解析失败')
   }
 }
 
@@ -179,8 +190,9 @@ if (!gotTheLock) {
     }
   })
 
-    // macOS: 外部 URL 通过 open-url 事件传入
-  app.on('open-url', (_e, url: string) => {
+  // macOS: 外部 URL 通过 open-url 事件传入
+  app.on('open-url', (event, url: string) => {
+    event.preventDefault()
     if (url.startsWith('http://') || url.startsWith('https://')) {
       handleExternalUrl(url)
     } else if (url.startsWith('sessionbox://')) {
@@ -373,10 +385,10 @@ if (!gotTheLock) {
     })
 
     // 首次启动时处理协议 URL（例如从桌面快捷方式启动）
-    const protocolUrl = process.argv.find((arg) => arg.startsWith('sessionbox://'))
-    mainWindow.webContents.once('did-finish-load', () => {
-      if (protocolUrl) handleProtocolUrl(protocolUrl)
-      while (pendingProtocolUrls.length > 0) handleProtocolUrl(pendingProtocolUrls.shift()!)
+    mainWindow.webContents.on('did-finish-load', () => {
+      const urls = [...pendingProtocolUrls]
+      pendingProtocolUrls.clear()
+      for (const url of urls) handleProtocolUrl(url, true)
     })
 
     // 首次启动时处理外部 http/https 链接（默认浏览器功能）

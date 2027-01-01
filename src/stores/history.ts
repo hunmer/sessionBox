@@ -7,14 +7,23 @@ export const useHistoryStore = defineStore('history', () => {
     // 过滤非网页 URL
     if (!url.startsWith('http://') && !url.startsWith('https://')) return
 
-    await db.history.add({ url, title, time: Date.now() })
+    const time = Date.now()
+    await db.transaction('rw', db.history, async () => {
+      const latest = await db.history.orderBy('id').last()
+      if (latest?.url === url && latest.id !== undefined) {
+        await db.history.update(latest.id, { title, time })
+        return
+      }
 
-    // 超限时删除最早的记录
-    const count = await db.history.count()
-    if (count > MAX_HISTORY) {
-      const oldest = await db.history.orderBy('id').limit(count - MAX_HISTORY).toArray()
-      await db.history.bulkDelete(oldest.map((e) => e.id!))
-    }
+      await db.history.add({ url, title, time })
+
+      // 超限时删除最早的记录
+      const count = await db.history.count()
+      if (count > MAX_HISTORY) {
+        const oldest = await db.history.orderBy('id').limit(count - MAX_HISTORY).toArray()
+        await db.history.bulkDelete(oldest.map((e) => e.id!))
+      }
+    })
   }
 
   /** 更新最新一条匹配 URL 记录的标题 */

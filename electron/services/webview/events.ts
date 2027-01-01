@@ -12,6 +12,7 @@ import { isExternalDownloaderReady, launchExternalDownload } from '../external-d
 import { trackDownload } from '../system-downloads'
 import { resolveDownloadPath } from '../download-path'
 import { join } from 'path'
+import { confirmRecordingImport, parseRecordingLink } from '../recording-links'
 
 function isGoogleHandler(target: URL | null): boolean {
   return target?.protocol === 'https:' && target.pathname === '/__/auth/handler'
@@ -73,6 +74,12 @@ export function setupEventForwarding(
   const isWebUrl = (url: string) => url.startsWith('http://') || url.startsWith('https://') || url.startsWith('file:///')
   const canSend = () => !win.isDestroyed() && views.get(tabId)?.view === view
 
+  function openRecordingLink(url: string) {
+    if (!canSend() || !url.startsWith('sessionbox://json')) return
+    const payload = parseRecordingLink(url)
+    if (payload) void confirmRecordingImport(win, payload)
+  }
+
   // 自动嗅探
   const autoSniff = (url: string) => {
     if (snifferEnabled.get(tabId)) return
@@ -98,7 +105,11 @@ export function setupEventForwarding(
 
   wc.setWindowOpenHandler(({ url, disposition, frameName }) => {
     const entry = views.get(tabId)
-    if (!entry || !canSend() || !isWebUrl(url) || entry.googleLogin?.mode === 'chrome') return { action: 'deny' }
+    if (!isWebUrl(url)) {
+      openRecordingLink(url)
+      return { action: 'deny' }
+    }
+    if (!entry || !canSend() || entry.googleLogin?.mode === 'chrome') return { action: 'deny' }
     const target = URL.parse(url)
     const login = isGoogleAuthUrl(url) || isGoogleHandler(target)
     console.log('[WebviewManager] window open requested', {
@@ -200,8 +211,19 @@ export function setupEventForwarding(
     }
     trackLoginNavigation(url)
   }
-  wc.on('will-navigate', beforeNavigation)
+  wc.on('will-navigate', (event, url) => {
+    if (event.isMainFrame && !isWebUrl(url)) openRecordingLink(url)
+    beforeNavigation(event, url)
+  })
   wc.on('will-redirect', beforeNavigation)
+
+  wc.on('update-target-url', (_event, url) => {
+    if (canSend()) win.webContents.send('on:tab:target-url', tabId, url)
+  })
+
+  wc.on('found-in-page', (_event, result) => {
+    if (canSend() && result.finalUpdate) win.webContents.send('on:tab:found-in-page', tabId, result)
+  })
 
   wc.on('page-title-updated', (_event, title) => {
     if (canSend()) win.webContents.send('on:tab:title-updated', tabId, title)
@@ -347,6 +369,7 @@ export function setupEventForwarding(
 
   wc.on('media-started-playing', () => {
     const entry = views.get(tabId)
+    if (canSend()) win.webContents.send('on:tab:media-started', tabId)
     if (entry?.view === view) entry.hasPlayedMedia = true
   })
 

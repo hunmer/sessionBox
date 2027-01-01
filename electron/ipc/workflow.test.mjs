@@ -7,11 +7,15 @@ import { load } from '../../scripts/contracts/load.mjs'
 function fixture() {
   const handlers = new Map(), calls = []
   const wc = { id: 17, isDestroyed: () => false, getURL: () => 'https://forms.example.test/home' }
-  const win = { isDestroyed: () => false, getBounds: () => ({}), webContents: { mainFrame: {}, send() {} } }
+  const win = { isDestroyed: () => false, getBounds: () => ({}), webContents: Object.assign(new EventEmitter(), { mainFrame: {}, send(...args) { this.emit(...args) } }) }
   const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
   const preset = { id:'sample', kind:'web-workflow', name:'流程', initialUrl:'https://forms.example.test/post',
     fields:[{key:'file',type:'file'},{key:'title',type:'text'}], steps:[{id:'1', type:'file', field:'file', url:wc.getURL()}] }
+  let text = ''
+  const clipboard = { async writeText(value) { text = value }, readText: async () => text }
+  const imported = new Map()
   const electron = {
+    clipboard,
     app: { getPath: () => '/tmp' },
     webContents: { fromId: id => id === wc.id ? wc : null },
     screen: { getDisplayMatching: () => ({ scaleFactor: 2 }) },
@@ -44,20 +48,25 @@ function fixture() {
       return '已填写'
     }
   }
-  load('electron/ipc/debugger.ts', {
+  const deps = {
     electron, 'node:crypto': { randomUUID, createHash }, '../services/store': store, '../services/webview-manager': { webviewManager: manager },
     '../services/mcp/spaces': { agentSpaces }, '../services/workflow': runner,
     'fs/promises': {
       mkdir: async () => {},
       readdir: async () => [{ name: 'sample.json', isFile: () => true }],
       readFile: async () => JSON.stringify(preset),
-      writeFile: async (_, raw) => Object.assign(preset, JSON.parse(raw)),
+      writeFile: async (path, raw) => {
+        if (path.endsWith('/sample.json')) Object.assign(preset, JSON.parse(raw))
+        else imported.set(path, JSON.parse(raw))
+      },
     }, path: { join: (...parts) => parts.join('/') },
     '../services/mcp/page-actions': { clearPointer: () => {} }
-  }).registerDebuggerIpcHandlers()
+  }
+  const recordingLinks = load('electron/services/recording-links.ts', deps)
+  load('electron/ipc/debugger.ts', { ...deps, '../services/recording-links': recordingLinks }).registerDebuggerIpcHandlers()
   const api = load('preload/namespaces/debugger.ts', { electron }).createDebuggerApi()
   const run = (title = '测试', token) => api.runWorkflow(17, 'sample', { file: { selectedPath: '/tmp/test.mp4' }, title }, false, token)
-  return { event, run, calls, agentSpaces, wc, api, preset }
+  return { event, run, calls, agentSpaces, wc, api, preset, clipboard, imported, recordingLinks, electron, win }
 }
 
 test('断点只允许同一页面、原预设和原表单使用一次，不能由渲染端指定任意步骤', async () => {
@@ -126,4 +135,101 @@ test('旧录制默认启用，禁用后编辑仍保留状态，重新启用后�
   assert.equal((await run()).success, false)
   await api.updateActionPreset('sample', { enabled: true })
   assert.equal((await api.loadActionPreset('sample')).success, true)
+})
+
+test('录制分享链接可粘贴导入普通录制和表单，生成新 ID 并保留原件', async () => {
+  for (const workflow of [true, false]) {
+    const { api, preset, clipboard, imported, win } = fixture()
+    if (!workflow) {
+      delete preset.kind
+      delete preset.fields
+      preset.steps = [{ id: '1', type: 'input', payload: { value: '中文 + & %' } }]
+    } else {
+      preset.fields = preset.fields.map(field => ({ ...field, label: field.key, required: true }))
+      preset.completion = { success: ['完成'] }
+    }
+    preset.partition = 'private-session'
+    preset.enabled = false
+    assert.equal((await api.shareActionPreset('sample')).success, true)
+    const link = await clipboard.readText()
+    assert.match(link, /^sessionbox:\/\/json\?data=/)
+    assert.ok(!link.includes('private-session'))
+    const preview = new Promise(resolve => win.webContents.once('on:recording:preview', resolve))
+    const pending = api.importActionPreset()
+    const request = await preview
+    assert.equal(imported.size, 0)
+    assert.equal(request.steps[0].type, preset.steps[0].type)
+    assert.ok(!JSON.stringify(request).includes('中文 + & %'))
+    await clipboard.writeText('已变更')
+    await api.resolveRecordingImport(request.id, true)
+    assert.equal((await pending).success, true)
+    assert.equal(imported.size, 1)
+    const [copy] = imported.values()
+    assert.notEqual(copy.id, 'sample')
+    assert.equal(preset.id, 'sample')
+    for (const key of ['name', 'initialUrl', 'enabled', 'steps', 'kind', 'fields', 'completion']) {
+      assert.deepEqual(copy[key], preset[key])
+    }
+    assert.equal(copy.stepCount, 1)
+  }
+})
+
+test('粘贴导入拒绝其他协议、无效 JSON 和非法步骤', async () => {
+  const { api, clipboard, imported } = fixture()
+  const link = payload => 'sessionbox://json?data=' + encodeURIComponent(JSON.stringify(payload))
+  for (const text of ['', 'sessionbox://json?data=%7B', link({ action: 'openPage' }),
+    link({ action: 'importRecording', preset: { name: '无效', steps: [{ type: 'navigate', url: 'file:///tmp/test' }] } })]) {
+    await clipboard.writeText(text)
+    assert.equal((await api.importActionPreset()).success, false)
+  }
+  assert.equal(imported.size, 0)
+})
+
+test('分享文件步骤只保留文件名', async () => {
+  const { api, preset, clipboard } = fixture()
+  delete preset.kind
+  preset.steps = [{ id: 'a', type: 'file', payload: { files: ['/Users/test/a.pdf', 'C:\\private\\b.jpg'] } }]
+  assert.equal((await api.shareActionPreset('sample')).success, true)
+  const data = JSON.parse(new URL(await clipboard.readText()).searchParams.get('data'))
+  assert.deepEqual(data.preset.steps[0].payload.files, ['a.pdf', 'b.jpg'])
+})
+
+test('协议弹窗显示真实域名和步骤数，取消不写入，重复唤起只确认一次', async () => {
+  const { recordingLinks, api, win, imported } = fixture()
+  const payload = { preset: { name: '测试录制', initialUrl: 'https://forms.example.test/path?secret=abc',
+    stepCount: 99, steps: [{ id: '1', type: 'click' }] } }
+  const prompts = [], messages = []
+  win.webContents.on('on:recording:preview', data => prompts.push(data))
+  win.webContents.on('on:recording:imported', name => messages.push(name))
+  const first = recordingLinks.confirmRecordingImport(win, payload)
+  const prompt = prompts[0]
+  assert.equal(prompt.name, '测试录制')
+  assert.equal(prompt.site, 'forms.example.test')
+  assert.doesNotMatch(JSON.stringify(prompt), /secret/)
+  assert.equal(prompt.steps.length, 1)
+  assert.equal(imported.size, 0)
+  await api.resolveRecordingImport(prompt.id, false)
+  await first
+  assert.equal(imported.size, 0)
+  const second = recordingLinks.confirmRecordingImport(win, payload)
+  await recordingLinks.confirmRecordingImport(win, payload)
+  assert.equal(prompts.length, 2)
+  await api.resolveRecordingImport(prompts[1].id, true)
+  await api.resolveRecordingImport(prompts[1].id, true)
+  await second
+  assert.equal(imported.size, 1)
+  assert.deepEqual(messages, ['测试录制'])
+})
+
+test('粘贴导入关闭预览后不写入', async () => {
+  const { api, win, imported, clipboard } = fixture()
+  await clipboard.writeText('sessionbox://json?data=' + encodeURIComponent(JSON.stringify({
+    action: 'importRecording', preset: { name: '测试', steps: [{ type: 'click', locator: { text: '提交' } }] }
+  })))
+  win.webContents.once('on:recording:preview', request => {
+    assert.equal(request.steps[0].target, '提交')
+    void api.resolveRecordingImport(request.id, false)
+  })
+  assert.equal((await api.importActionPreset()).cancelled, true)
+  assert.equal(imported.size, 0)
 })

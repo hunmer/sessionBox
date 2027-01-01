@@ -3,7 +3,7 @@ import { ref, watch, computed } from 'vue'
 import { Camera, SmilePlus } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '@/components/ui/select'
@@ -12,6 +12,21 @@ import IconPickerDialog from './IconPickerDialog.vue'
 import { useProxyStore } from '@/stores/proxy'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type { Group } from '@/types'
+
+const PRESET_GROUPS = [
+  { name: '工作', icon: '💼', color: '#3b82f6' },
+  { name: '个人', icon: '🏠', color: '#14b8a6' },
+  { name: '学习', icon: '📚', color: '#84cc16' },
+  { name: '开发', icon: '💻', color: '#6366f1' },
+  { name: '测试', icon: '🧪', color: '#f59e0b' },
+  { name: '设计', icon: '🎨', color: '#ec4899' },
+  { name: 'AI 工具', icon: '🤖', color: '#8b5cf6' },
+  { name: '社交', icon: '💬', color: '#06b6d4' },
+  { name: '购物', icon: '🛒', color: '#f97316' },
+  { name: '娱乐', icon: '🎮', color: '#a855f7' },
+  { name: '金融', icon: '💰', color: '#22c55e' },
+  { name: '资讯', icon: '📰', color: '#ef4444' },
+]
 
 const PRESET_COLORS = [
   '#ef4444', '#f97316', '#f59e0b', '#84cc16',
@@ -66,6 +81,12 @@ async function handleUploadIcon() {
 /** 清除自定义图标，恢复为 emoji */
 function clearImageIcon() {
   icon.value = '📁'
+}
+
+function applyPreset(preset: (typeof PRESET_GROUPS)[number]) {
+  name.value = preset.name
+  icon.value = preset.icon
+  color.value = preset.color
 }
 
 function handleSave() {
@@ -134,12 +155,31 @@ function handleSave() {
 
         <div class="flex flex-col gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">分组名称</label>
-          <Input
-            v-model="name"
-            placeholder="请输入分组名称"
-            autofocus
-            @keydown.enter="handleSave"
-          />
+          <Command
+            class="h-auto border"
+            @keydown.enter="!$event.isComposing && handleSave()"
+          >
+            <CommandInput
+              v-model="name"
+              preserve-input
+              aria-label="分组名称"
+              placeholder="搜索常用分组或输入自定义名称"
+            />
+            <CommandList class="max-h-28">
+              <CommandGroup class="grid grid-cols-4">
+                <CommandItem
+                  v-for="preset in PRESET_GROUPS"
+                  :key="preset.name"
+                  :value="preset.name"
+                  class="justify-center gap-1 whitespace-nowrap px-1 text-xs"
+                  @select="applyPreset(preset)"
+                >
+                  <span aria-hidden="true">{{ preset.icon }}</span>
+                  {{ preset.name }}
+                </CommandItem>
+              </CommandGroup>
+            </CommandList>
+          </Command>
         </div>
         <div class="flex flex-col gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">所属工作区</label>

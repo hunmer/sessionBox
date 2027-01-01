@@ -923,6 +923,11 @@ export const useTabStore = defineStore('tab', () => {
   const createTabInDefaultSession = (url: string, targetPaneId?: string | null) =>
     createTabInDefaultSessionAction(ctx, url, targetPaneId)
   const closeTab = (tabId: string) => closeTabAction(ctx, tabId)
+  async function closeAllForDataReset() {
+    await closeTabsSequentially(ctx, tabs.value.map(tab => tab.id))
+    recentlyClosedTabs.value = []
+    clearTabGroupFilter()
+  }
   const closeOtherTabs = (keepTabId: string) => closeOtherTabsAction(ctx, keepTabId)
   const closeLeftTabs = (anchorTabId: string) => closeLeftTabsAction(ctx, anchorTabId)
   const closeRightTabs = (anchorTabId: string) => closeRightTabsAction(ctx, anchorTabId)
@@ -1022,7 +1027,7 @@ export const useTabStore = defineStore('tab', () => {
     tabIconOnly, toggleTabIconOnly,
     tabGroupEnabled, tabGroupMode, setTabGroupMode, setTabGroupFilter, clearTabGroupFilter,
     groupedSortedTabs, loadTabs, createTab, createTabForSite, createTabInDefaultSession, closeTab, closeOtherTabs,
-    closeLeftTabs, closeRightTabs, switchTab: switchTab_,
+    closeAllForDataReset, closeLeftTabs, closeRightTabs, switchTab: switchTab_,
     updateTab, reorderTabs, navigate, openInternalPage, goBack, goForward, reload, forceReload,
     zoomIn, zoomOut, zoomReset, zoomLevels, fetchZoomLevel, activeZoomLevel, detectProxy,
     setProxyEnabled, applyProxy, openDevTools, openInNewWindow, openAtTaskbar, openInBrowser, toggleMute,

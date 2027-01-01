@@ -7,7 +7,7 @@ import { load } from './load.mjs'
 const noop = () => {}
 const types = load('electron/services/webview/types.ts')
 
-function start({ lock = true, selector = false } = {}) {
+function start({ lock = true, selector = false, argv = [] } = {}) {
   const calls = []
   const handlers = new Map()
   const privileged = new Set()
@@ -30,10 +30,15 @@ function start({ lock = true, selector = false } = {}) {
     constructor(options) {
       super()
       this.options = options
-      this.webContents = new EventEmitter()
+      this.webContents = Object.assign(new EventEmitter(), { isLoading: () => false })
       win = this
     }
     static getAllWindows() { return [win] }
+    isDestroyed() { return false }
+    isMinimized() { return true }
+    restore() { calls.push('restore') }
+    show() { calls.push('show') }
+    focus() { calls.push('focus') }
     isMaximized() { return true }
     hide() { calls.push('hide') }
     loadFile() {}
@@ -43,6 +48,7 @@ function start({ lock = true, selector = false } = {}) {
     electron: { app, protocol, BrowserWindow, crashReporter: { start: noop }, session: {}, nativeImage: { createFromPath: noop } },
     '@electron-toolkit/utils': { electronApp: { setAppUserModelId: noop } },
     './bootstrap': { IS_PROFILE_SELECTOR: selector },
+    './services/recording-links': { confirmRecordingImport: (parent, data) => calls.push(['confirm', parent === win, data.preset.name]) },
     './services/application-menu': { configureApplicationMenu: noop },
     './services/logger': { initFileLogger: noop },
     './services/procm': { initProcmConsole: noop },
@@ -55,7 +61,7 @@ function start({ lock = true, selector = false } = {}) {
     './ipc/download': { registerDownloadIpcHandlers: noop },
     './ipc/profile': { registerProfileIpcHandlers: noop },
     './services/plugin-manager': { pluginManager: { loadAll: () => calls.push('plugins'), setMainWindow: noop } },
-    './services/webview-manager': { ...types, webviewManager: { setFreezeMinutes: noop, setMainWindow: noop, getActiveTabId: noop } },
+    './services/webview-manager': { ...types, webviewManager: { setFreezeMinutes: noop, setMainWindow: noop, getMainWindow: () => win, getActiveTabId: noop } },
     './services/store': {
       getWindowState: () => ({ width: 1280, height: 800 }), getMinimizeOnClose: () => minimize,
       getTabFreezeMinutes: noop, getMcpEnabled: noop,
@@ -64,12 +70,12 @@ function start({ lock = true, selector = false } = {}) {
     './services/favicon-cache': { ensureIconDir: noop },
     './services/tray': { trayManager: { init: noop } },
     './services/shortcut-manager': { registerGlobalShortcuts: () => calls.push('shortcuts') },
-  }, { __dirname: '.', global: {}, process: { on: noop, argv: [], env: {} }, console: { info: noop }, setTimeout: noop })
+  }, { __dirname: '.', global: {}, process: { on: noop, argv, env: {} }, console: { info: noop }, setTimeout: noop })
   function close(setting) {
     minimize = setting
     win.emit('close', { preventDefault: () => calls.push('prevent') })
   }
-  return { win, calls, handlers, privileged, close }
+  return { app, win, calls, handlers, privileged, close }
 }
 
 test('重复启动直接退出，选择页不启动插件、快捷键或托盘隐藏', () => {
@@ -103,4 +109,21 @@ test('就绪前声明自定义协议，默认与容器会话对屏蔽协议都�
     assert.equal(fn().status, 204)
     assert.equal(handlers.get(name)().status, 204)
   }
+})
+
+test('录制链接在启动、重复启动和 macOS 打开链接时均唤起主窗口并请求确认', () => {
+  const link = 'sessionbox://json?data=' + encodeURIComponent(JSON.stringify({ action: 'importRecording', preset: { name: '测试' } }))
+  const { app, win, calls } = start({ argv: [link] })
+  calls.length = 0
+  win.webContents.isLoading = () => true
+  app.emit('open-url', { preventDefault: noop }, link)
+  assert.deepEqual(calls, [])
+  win.webContents.isLoading = () => false
+  win.webContents.emit('did-finish-load')
+  const expected = ['restore', 'show', 'focus', ['confirm', true, '测试']]
+  assert.deepEqual(calls.splice(0), expected)
+  app.emit('second-instance', {}, [link])
+  assert.deepEqual(calls.splice(0), expected)
+  app.emit('open-url', { preventDefault: noop }, link)
+  assert.deepEqual(calls.splice(0), expected)
 })

@@ -1,3 +1,5 @@
+import type { MediaCommand } from '../../shared/media'
+import type { DeviceResize, DeviceState } from '../../shared/device-profiles'
 import { ipcRenderer } from 'electron'
 import type { PageShareAction, ScreenshotPreviewAction } from '../../shared/models'
 import type { ExternalAuthBrowser, ExternalAuthResult, Tab } from './types'
@@ -16,10 +18,19 @@ export function createTabApi() {
       ipcRenderer.invoke('tab:navigate', tabId, url),
     goBack: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:goBack', tabId),
     goForward: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:goForward', tabId),
+    getDevice: (tabId: string): Promise<DeviceState | null> => ipcRenderer.invoke('tab:getDevice', tabId),
+    selectDevice: (tabId: string, id: string): Promise<DeviceState | null> => ipcRenderer.invoke('tab:selectDevice', tabId, id),
+    resizeDevice: (tabId: string, change: DeviceResize): Promise<DeviceState | null> =>
+      ipcRenderer.invoke('tab:resizeDevice', tabId, change),
     reload: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:reload', tabId),
     forceReload: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:forceReload', tabId),
     zoomIn: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:zoomIn', tabId),
     zoomOut: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:zoomOut', tabId),
+    watchMedia: (tabId: string | null): Promise<void> => ipcRenderer.invoke('tab:watchMedia', tabId),
+    controlMedia: (tabId: string, action: MediaCommand, value?: number): Promise<boolean> =>
+      ipcRenderer.invoke('tab:controlMedia', tabId, action, value),
+    findInPage: (tabId: string, text: string, direction?: 'next' | 'previous'): Promise<number | null> =>
+      ipcRenderer.invoke('tab:findInPage', tabId, text, direction),
     zoomReset: (tabId: string): Promise<void> => ipcRenderer.invoke('tab:zoomReset', tabId),
     getZoomLevel: (tabId: string): Promise<number> => ipcRenderer.invoke('tab:getZoomLevel', tabId),
     detectProxy: (tabId: string): Promise<{ ok: boolean; ip?: string; error?: string }> =>

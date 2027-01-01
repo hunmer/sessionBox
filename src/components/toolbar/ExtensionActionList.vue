@@ -76,6 +76,33 @@ function openExtensionsPage() {
     class="extension-action-list"
     :class="vertical ? 'flex flex-col items-center gap-0.5' : 'flex items-center gap-0.5'"
   >
+    <Popover v-model:open="managerOpen">
+      <PopoverTrigger as-child>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7"
+        >
+          <Loader2
+            v-if="isLoading"
+            class="w-4 h-4 animate-spin"
+          />
+          <Puzzle
+            v-else
+            class="w-4 h-4"
+          />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        :side="vertical ? 'left' : 'top'"
+        :side-offset="4"
+        :collision-padding="30"
+        class="p-0 w-auto overflow-hidden"
+      >
+        <ExtensionMiniPopover @open-full="openExtensionsPage" />
+      </PopoverContent>
+    </Popover>
+
     <Button
       v-for="ext in pinnedExtensions"
       :key="ext.id"
@@ -103,32 +130,5 @@ function openExtensionsPage() {
         {{ badgeByExtensionId[ext.electronExtensionId] }}
       </span>
     </Button>
-
-    <Popover v-model:open="managerOpen">
-      <PopoverTrigger as-child>
-        <Button
-          variant="ghost"
-          size="icon"
-          class="h-7 w-7"
-        >
-          <Loader2
-            v-if="isLoading"
-            class="w-4 h-4 animate-spin"
-          />
-          <Puzzle
-            v-else
-            class="w-4 h-4"
-          />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        :side="vertical ? 'left' : 'top'"
-        :side-offset="4"
-        :collision-padding="30"
-        class="p-0 w-auto overflow-hidden"
-      >
-        <ExtensionMiniPopover @open-full="openExtensionsPage" />
-      </PopoverContent>
-    </Popover>
   </div>
 </template>

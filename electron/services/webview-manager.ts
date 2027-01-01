@@ -1,3 +1,4 @@
+import { deviceProfiles, quickPhone, type DeviceResize, type DeviceState } from '../../shared/device-profiles'
 import { isGoogleAuthUrl } from '../../shared/google-login'
 import type { CursorOptions, SpaceControl } from '../../shared/mcp'
 import { BrowserWindow, WebContentsView, webContents } from 'electron'
@@ -5,7 +6,7 @@ import { openChromeContainer } from './chrome-container'
 import { ensureExtensionsLoadedForContainer, getExtensionsForContainer } from './extensions'
 import { getPageById, getContainerById, getGroupById, getProxyById, getZoomPreference, getTabImplementation, type Proxy, type TabImplementation } from './store'
 import { applyProxyToSession } from './proxy'
-import { applyUserAgent, getUserAgent, installClientHintsRewrite, uaDebuggers } from '../utils/user-agent'
+import { applyUserAgent, getMobileUserAgent, getUserAgent, installClientHintsRewrite, uaDebuggers } from '../utils/user-agent'
 import { broadcastToRenderer, pluginEventBus } from './plugin-event-bus'
 import { handleBeforeInputEvent } from './shortcut-manager'
 
@@ -44,9 +45,12 @@ const BUSY_RECHECK_MS = 30_000
 const AGENT_VIEWPORT = { x: 0, y: 0, width: 1280, height: 800 }
 const EMPTY_VIEWPORT = { x: 0, y: 0, width: 0, height: 0 }
 
+const mobileUA = /Mobile|Android|iPhone|iPad/i
+
 class WebviewManager {
   private sessionProxyEnabled = new Map<string, boolean>()
   private tabProxyOverride = new Map<string, string>()
+  private devices = new Map<string, { ua: string; device: DeviceState | null }>()
   private views = new Map<string, ViewEntry>()
   private mainWindow: BrowserWindow | null = null
   private activeTabId: string | null = null
@@ -217,7 +221,7 @@ class WebviewManager {
     this.mainWindow.webContents.send('on:tab-webview:create', {
       tabId,
       partition: request.containerId ? `persist:container-${request.containerId}` : '',
-      userAgent: getUserAgent(page?.userAgent)
+      userAgent: this.devices.get(tabId)?.ua ?? getUserAgent(page?.userAgent)
     })
   }
 
@@ -298,7 +302,7 @@ class WebviewManager {
       return {
         tabId,
         partition: request.containerId ? `persist:container-${request.containerId}` : '',
-        userAgent: getUserAgent(page?.userAgent)
+        userAgent: this.devices.get(tabId)?.ua ?? getUserAgent(page?.userAgent)
       }
     })
   }
@@ -320,7 +324,9 @@ class WebviewManager {
     const proxy = proxyId ? getProxyById(proxyId) : undefined
     const partition = containerId ? `persist:container-${containerId}` : ''
 
-    applyUserAgent(view.webContents, getUserAgent(page?.userAgent))
+    const ua = this.devices.get(tabId)?.ua ?? getUserAgent(page?.userAgent)
+    applyUserAgent(view.webContents, ua)
+    view.setDevice(this.devices.get(tabId)?.device ?? (mobileUA.test(ua) ? quickPhone : null))
     installClientHintsRewrite(view.webContents.session)
     registerBlockedProtocolHandlers(view.webContents.session)
 
@@ -565,6 +571,7 @@ class WebviewManager {
   }
 
   destroyView(tabId: string): void {
+    this.devices.delete(tabId)
     pluginEventBus.emit('tab:closed', { tabId })
     this.agentTabs.delete(tabId)
     this.agentControls.get(tabId)?.destroy()
@@ -722,6 +729,7 @@ class WebviewManager {
     this.pendingViews.clear()
     this.frozenTabUrls.clear()
     this.navigationRequests.clear()
+    this.devices.clear()
     this.tabProxyOverride.clear()
     this.snifferEnabled.clear()
     this.requestedWebviews.clear()
@@ -848,6 +856,79 @@ class WebviewManager {
     if (entry && entry.view.webContents.navigationHistory.canGoForward()) {
       entry.view.webContents.navigationHistory.goForward()
     }
+  }
+
+  isMobileView(tabId: string): boolean {
+    const entry = this.views.get(tabId) ?? this.requestedWebviews.get(tabId)
+      ?? this.pendingViews.get(tabId) ?? this.frozenTabUrls.get(tabId)
+    const ua = this.getWebContents(tabId)?.getUserAgent() ?? this.devices.get(tabId)?.ua
+      ?? (entry && getPageById(entry.pageId)?.userAgent)
+    return mobileUA.test(ua ?? '')
+  }
+
+  getDevice(tabId: string): DeviceState | null {
+    const selected = this.devices.get(tabId)
+    return selected ? selected.device : this.isMobileView(tabId) ? quickPhone : null
+  }
+
+  toggleMobileView(tabId: string): boolean {
+    return !!this.selectDevice(tabId, 'toggle')
+  }
+
+  selectDevice(tabId: string, id: string): DeviceState | null {
+    const entry = this.views.get(tabId)
+    const wc = this.getWebContents(tabId)
+    if (!entry || !wc) throw new Error('网页尚未就绪')
+    const original = getUserAgent(getPageById(entry.pageId)?.userAgent)
+    let ua = original
+    let device: DeviceState | null = null
+    if (id === 'toggle') {
+      const mobile = !this.isMobileView(tabId)
+      if (mobile !== mobileUA.test(original)) ua = mobile ? getMobileUserAgent() : getUserAgent()
+      if (mobile) device = quickPhone
+    } else if (id === 'reset') {
+      if (mobileUA.test(original)) device = quickPhone
+    } else {
+      const profile = deviceProfiles.find(item => item.id === id)
+      if (!profile) throw new Error('未知设备')
+      const { kind, width, height } = profile
+      ua = profile.ua
+      device = { id, kind, width, height, resizable: this.getDevice(tabId)?.resizable ?? false }
+    }
+    entry.view.setDevice(device)
+    applyUserAgent(wc, ua)
+    if (id === 'reset' || (id === 'toggle' && ua === original)) this.devices.delete(tabId)
+    else this.devices.set(tabId, { ua, device })
+    this.forceReload(tabId)
+    return device
+  }
+
+  resizeDevice(tabId: string, change: DeviceResize): DeviceState | null {
+    const view = this.views.get(tabId)?.view
+    const wc = this.getWebContents(tabId)
+    if (!view || !wc) throw new Error('网页尚未就绪')
+    let current = this.getDevice(tabId)
+    const manual = typeof change === 'object' && change && 'custom' in change
+    if (!current && (change === true || change === 'rotate' || manual) && view.paneBounds) {
+      const { width, height } = view.paneBounds
+      current = { id: 'custom', kind: 'desktop', width, height, resizable: change === true }
+    }
+    if (!current) return null
+    let device: DeviceState
+    if (typeof change === 'boolean') {
+      device = { ...current, resizable: change }
+    } else if (change === 'rotate') {
+      device = { ...current, width: current.height, height: current.width }
+    } else {
+      if (!manual && !current.resizable) return current
+      const size = manual ? change.custom : change
+      if (!Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return current
+      const limit = (value: number) => Math.max(200, Math.min(4096, Math.round(value)))
+      device = { ...current, width: limit(size.width), height: limit(size.height) }
+    }
+    view.setDevice(device)
+    this.devices.set(tabId, { ua: wc.getUserAgent(), device })
+    return device
   }
 
   reload(tabId: string): void {

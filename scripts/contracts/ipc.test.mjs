@@ -24,7 +24,7 @@ function loadIpc() {
       ipcRenderer,
       ipcMain: { handle: register(handles), on: register(listeners) },
       contextBridge: { exposeInMainWorld: (name, api) => { world[name] = api } },
-      app: { getPath: () => '.' },
+      app: Object.assign(new EventEmitter(), { getPath: () => '.' }),
       nativeTheme: {},
     },
     '../composables/useAutoUpdater': { getAutoUpdater: () => ({}) },

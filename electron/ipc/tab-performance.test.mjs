@@ -71,7 +71,12 @@ function createHarness({
     new Function('require', 'exports', outputText)(id => mocks[id] ?? {}, exports)
     return exports
   }
+  mocks['../../shared/device-profiles'] = mocks['../../../shared/device-profiles'] = load('../../shared/device-profiles.ts')
   mocks['../../shared/google-login'] = mocks['../../../shared/google-login'] = load('../../shared/google-login.ts')
+  mocks['../recording-links'] = {
+    ...load('../services/recording-links.ts'),
+    confirmRecordingImport: (_, data) => messages.push(['confirm', data.preset.name]),
+  }
   const store = load('../services/store.ts')
   Object.assign(mocks, { '../services/store': store, './store': store, '../store': store })
   mocks['../utils/user-agent'] = load('../utils/user-agent.ts')
@@ -1011,4 +1016,157 @@ test('后台工作区点击不会改动前台焦点，弹出的网页链接留�
   manager.setViewVisible('bg', true)
   listeners.focus()
   assert.deepEqual(messages.at(-1), ['on:tab:focused', 'bg'])
+})
+
+test('移动端固定逻辑屏幕，居中等比缩放，桌面端恢复最新窗格大小', () => {
+  const { views } = createHarness()
+  const frames = []
+  let device
+  const wc = {
+    enableDeviceEmulation: params => { device = params },
+    disableDeviceEmulation: () => { device = null }
+  }
+  const win = { isDestroyed: () => false, webContents: { send(channel, payload) {
+    if (channel === 'on:tab:phone-frame') frames.push(payload.bounds)
+  } } }
+  const view = new views.WebviewTabView('a', wc, win)
+  view.setBounds({ x: 10, y: 20, width: 1000, height: 1000 })
+  view.setVisible(true)
+  view.setMobileMode(true)
+  assert.deepEqual(device.viewSize, { width: 390, height: 844 })
+  assert.deepEqual(view.visibleBounds, { x: 315, y: 98, width: 390, height: 844 })
+  assert.deepEqual(frames.at(-1), view.visibleBounds)
+  const pane = { x: 50, y: 80, width: 420, height: 600 }
+  view.setBounds(pane)
+  const { x, y, width, height } = view.visibleBounds
+  assert.ok(device.scale < 1 && Math.abs(width / height - 390 / 844) < 0.002)
+  assert.ok(Math.abs(x + width / 2 - 260) <= 0.5 && Math.abs(y + height / 2 - 380) <= 0.5)
+  view.setVisible(false)
+  assert.equal(frames.at(-1), null)
+  view.setVisible(true)
+  assert.deepEqual(frames.at(-1), view.visibleBounds)
+  view.setMobileMode(false)
+  assert.equal(device, null)
+  assert.equal(frames.at(-1), null)
+  assert.deepEqual(view.visibleBounds, pane)
+})
+
+test('内置网页点击录制链接时拦截导航和新窗口，只请求导入确认', () => {
+  const { attachWindowHandler, messages } = createHarness()
+  const listeners = {}
+  const popup = attachWindowHandler('site', 'https://example.test/', listeners)
+  const link = 'sessionbox://json?data=' + encodeURIComponent(JSON.stringify({ action: 'importRecording', preset: { name: '示例' } }))
+  let blocked = false
+  listeners['will-navigate']({ isMainFrame: true, preventDefault() { blocked = true } }, link)
+  assert.ok(blocked)
+  assert.equal(popup(link).action, 'deny')
+  popup('sessionbox://json?data=bad')
+  assert.deepEqual(messages, [['confirm', '示例'], ['confirm', '示例']])
+})
+
+test('设备菜单切换平板、电脑和手机，四边调节只改尺寸，恢复后清除模拟', () => {
+  const { manager, addView, handlers } = createHarness()
+  let ua = 'Desktop', screen, reloads = 0
+  addView('a', {
+    getUserAgent: () => ua, setUserAgent: value => { ua = value },
+    debugger: { isAttached: () => true },
+    enableDeviceEmulation: params => { screen = params },
+    disableDeviceEmulation: () => { screen = null }
+  })
+  manager.forceReload = () => reloads++
+  const view = manager.views.get('a').view
+  const pane = { x: 0, y: 0, width: 1400, height: 900 }
+  view.setBounds(pane)
+  view.setVisible(true)
+  const select = id => handlers['tab:selectDevice'](null, 'a', id)
+  select('ipad-air')
+  assert.match(ua, /iPad/)
+  assert.deepEqual(screen.viewSize, { width: 820, height: 1180 })
+  assert.equal(screen.screenPosition, 'mobile')
+  const resize = value => handlers['tab:resizeDevice'](null, 'a', value)
+  resize({ width: 600, height: 800 })
+  assert.equal(screen.viewSize.width, 820)
+  resize(true)
+  resize({ width: 600, height: 800 })
+  assert.deepEqual(screen.viewSize, { width: 600, height: 800 })
+  assert.equal(reloads, 1)
+  resize(false)
+  select('laptop')
+  assert.match(ua, /Windows/)
+  assert.equal(screen.screenPosition, 'desktop')
+  assert.equal(screen.viewSize.width, 1366)
+  select('iphone-15')
+  assert.match(ua, /iPhone/)
+  assert.deepEqual(screen.viewSize, { width: 393, height: 852 })
+  select('reset')
+  assert.equal(screen, null)
+  assert.deepEqual(view.visibleBounds, pane)
+})
+
+test('设备菜单可独立旋转与输入尺寸，保留 UA 和拖动开关，不刷新页面', () => {
+  const { manager, addView, handlers } = createHarness()
+  let ua = 'Desktop', reloads = 0
+  addView('rotate', {
+    getUserAgent: () => ua, setUserAgent: value => { ua = value },
+    debugger: { isAttached: () => true },
+    enableDeviceEmulation() {}, disableDeviceEmulation() {}
+  })
+  manager.forceReload = () => reloads++
+  const view = manager.views.get('rotate').view
+  view.setBounds({ x: 0, y: 0, width: 1200, height: 800 })
+  const resize = change => handlers['tab:resizeDevice'](null, 'rotate', change)
+  const original = resize('rotate')
+  assert.deepEqual([original.width, original.height], [800, 1200])
+  const phone = handlers['tab:selectDevice'](null, 'rotate', 'iphone-15')
+  const phoneUA = ua
+  assert.deepEqual(resize('rotate'), { ...phone, width: 852, height: 393 })
+  assert.deepEqual(resize('rotate'), phone)
+  const custom = { width: 480, height: 900 }
+  assert.deepEqual(resize({ custom }), { ...phone, ...custom })
+  resize(true)
+  assert.deepEqual(resize('rotate'), { ...phone, width: 900, height: 480, resizable: true })
+  assert.equal(ua, phoneUA)
+  assert.equal(reloads, 1)
+})
+
+test('页内搜索在目标网页开始、反向继续和清除', () => {
+  const { handlers, addView } = createHarness()
+  const calls = []
+  addView('page', {
+    findInPage: (text, options) => calls.push([text, options]),
+    stopFindInPage: action => calls.push(action),
+  })
+  const find = handlers['tab:findInPage']
+  find(null, 'page', '关键词')
+  find(null, 'page', '关键词', 'previous')
+  find(null, 'page', '')
+  assert.deepEqual(calls, [
+    ['关键词', { findNext: true, forward: true }],
+    ['关键词', { findNext: false, forward: false }],
+    'clearSelection',
+  ])
+})
+
+test('悬停链接和移开时转发目标地址，已替换的网页不再更新状态栏', () => {
+  const { attachWindowHandler, messages, addView } = createHarness()
+  const listeners = {}
+  attachWindowHandler('a', 'https://example.test/', listeners)
+  const hover = listeners['update-target-url']
+  const url = 'https://example.test/link?q=1#part'
+  hover({}, url)
+  hover({}, '')
+  addView('a')
+  hover({}, url)
+  assert.deepEqual(messages.filter(([name]) => name === 'on:tab:target-url'), [
+    ['on:tab:target-url', 'a', url],
+    ['on:tab:target-url', 'a', ''],
+  ])
+})
+
+test('页面开始播放时通知底栏更新媒体', () => {
+  const { attachWindowHandler, messages } = createHarness()
+  const listeners = {}
+  attachWindowHandler('a', 'https://example.test/', listeners)
+  listeners['media-started-playing']()
+  assert.ok(messages.some(([name, id]) => name === 'on:tab:media-started' && id === 'a'))
 })

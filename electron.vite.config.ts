@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { resolve } from 'path'
 import { existsSync, copyFileSync, mkdirSync } from 'node:fs'
 import { defineConfig } from 'electron-vite'
@@ -47,6 +48,20 @@ function copyChromeExtensionPreload() {
 
 export default defineConfig({
   main: {
+    plugins: [{
+      name: 'system-media-controls',
+      writeBundle() {
+        if (!['darwin', 'win32'].includes(process.platform)) return
+        const cwd = resolve(__dirname, 'native/media')
+        try {
+          execFileSync('node-gyp', ['rebuild'], { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+          copyFileSync(resolve(cwd, 'build/Release/media.node'), resolve(__dirname, 'out/main/media.node'))
+        } catch (error) {
+          if (isProduction) throw error
+          console.warn('系统媒体控制模块编译失败，仅提供页面内控制', error)
+        }
+      }
+    }],
     build: {
       rollupOptions: {
         output: {

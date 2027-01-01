@@ -95,3 +95,31 @@ test('聊天作用域独立创建和重载会话，并发流结束时互不干�
   assert.deepEqual(a.messages.map(m => m.content), ['first', 'one'])
   assert.deepEqual(b.messages.map(m => m.content), ['second', 'two'])
 })
+
+test('临时 UA 仅切换当前标签，切回时恢复页面自定义值', () => {
+  const ua = load('electron/utils/user-agent.ts')
+  const page = { userAgent: 'Desktop/1.0' }
+  const { webviewManager: manager } = load('electron/services/webview-manager.ts', {
+    './store': { getPageById: () => page },
+    '../../shared/device-profiles': load('shared/device-profiles.ts'),
+    '../utils/user-agent': ua,
+  })
+  const refreshed = []
+  const modes = []
+  manager.forceReload = id => refreshed.push(id)
+  for (const tabId of ['a', 'b']) {
+    let value = page.userAgent
+    const webContents = {
+      isDestroyed: () => false, getUserAgent: () => value, setUserAgent: ua => { value = ua },
+      debugger: { isAttached: () => true },
+    }
+    manager.views.set(tabId, { tabId, pageId: 'same', view: { webContents, setDevice: device => modes.push(!!device) } })
+  }
+  assert.equal(manager.toggleMobileView('a'), true)
+  assert.equal(manager.getWebContents('a').getUserAgent(), ua.getMobileUserAgent())
+  assert.equal(manager.isMobileView('b'), false)
+  assert.equal(manager.toggleMobileView('a'), false)
+  assert.equal(manager.getWebContents('a').getUserAgent(), 'Desktop/1.0')
+  assert.deepEqual(modes, [true, false])
+  assert.deepEqual(refreshed, ['a', 'a'])
+})

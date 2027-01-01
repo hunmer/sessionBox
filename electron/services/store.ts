@@ -1,3 +1,4 @@
+import { mergeRows, type Backup } from '../../shared/data-management'
 import Store from 'electron-store'
 import { randomUUID } from 'crypto'
 import { pluginEventBus } from './plugin-event-bus'
@@ -156,6 +157,36 @@ const defaults: StoreSchema = {
 }
 
 const store = new Store<StoreSchema>({ defaults })
+
+export function manageAccounts(data?: Extract<Backup, { type: 'accounts' }>) {
+  const current = store.store
+  if (data) {
+    store.set({
+      workspaces: mergeRows(current.workspaces, data.workspaces),
+      groups: mergeRows(current.groups, data.groups),
+      containers: mergeRows(current.containers, data.containers),
+      pages: mergeRows(current.pages, data.pages),
+    })
+    return
+  }
+  if (current.tabs.length) throw new Error('请先关闭所有标签页')
+  store.set({
+    workspaces: defaults.workspaces, defaultWorkspaceId: defaults.defaultWorkspaceId,
+    containers: defaults.containers, defaultContainerId: defaults.defaultContainerId,
+    groups: [], pages: [], containerExtensions: {}, splitStates: {},
+    floatingBallStates: [], zoomPreferences: {},
+  })
+}
+
+export function clearProxies() {
+  const { containers, groups, pages } = store.store
+  store.set({
+    proxies: [],
+    containers: containers.map(({ proxyId, ...row }) => row),
+    groups: groups.map(({ proxyId, ...row }) => row),
+    pages: pages.map(({ proxyId, ...row }) => row),
+  })
+}
 
 // 通用 CRUD 辅助
 function getCollection<K extends keyof StoreSchema>(key: K): StoreSchema[K] {

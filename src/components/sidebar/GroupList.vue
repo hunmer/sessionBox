@@ -13,6 +13,8 @@ import {
 import { useContainerStore } from '@/stores/container'
 import { usePageStore } from '@/stores/page'
 import { useTabStore } from '@/stores/tab'
+import { useMcpStore } from '@/stores/mcp'
+import { Badge } from '@/components/ui/badge'
 import EmojiRenderer from '@/components/common/EmojiRenderer.vue'
 import { buildPageTree, flattenPageItems, type PageItem } from './page-tree'
 import FolderTree from '@/components/ui/folder-tree/FolderTree.vue'
@@ -70,6 +72,17 @@ const emit = defineEmits<{
 const containerStore = useContainerStore()
 const pageStore = usePageStore()
 const tabStore = useTabStore()
+const mcpStore = useMcpStore()
+const agentTabIds = computed(() => new Set(
+  mcpStore.spaces.filter(space => space.control === 'agent').map(space => space.tabId),
+))
+
+function AgentBadge() {
+  return h(Badge, {
+    title: 'Agent 操作中',
+    class: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 px-1.5 py-0 text-[10px]',
+  }, () => 'Agent')
+}
 
 // 将 workspaceGroups 及其页面转换为树数据（页面按 parentId 组装为树）
 const workspaces = computed(() => {
@@ -452,6 +465,7 @@ function renderTabListItem(tab: Tab): VNode {
         { class: 'flex-1 text-xs truncate', title: tab.title || tab.url },
         () => tab.title || tab.url,
       ),
+      agentTabIds.value.has(tab.id) && h(AgentBadge),
       h(
         'button',
         {
@@ -498,7 +512,7 @@ function renderTabsPopoverContent(tabs: Tab[]): VNode {
 /** 多标签页：数字徽标按钮 + Popover 标签页列表 */
 function renderTabsPopover(tabs: Tab[]): VNode {
   return h(Popover, null, {
-    trigger: () =>
+    default: () => [
       h(PopoverTrigger, { asChild: true }, () =>
         h(
           'button',
@@ -510,12 +524,12 @@ function renderTabsPopover(tabs: Tab[]): VNode {
           () => h('span', { class: 'text-[10px] leading-none' }, String(tabs.length)),
         ),
       ),
-    default: () => renderTabsPopoverContent(tabs),
+      renderTabsPopoverContent(tabs),
+    ],
   })
 }
 
-function renderTabBadge(pageId: string): VNode | null {
-  const tabs = pageTabsOf(pageId)
+function renderTabBadge(tabs: Tab[]): VNode | null {
   if (tabs.length === 0) return null
   if (tabs.length === 1) return renderTabCloseButton(tabs[0])
   return renderTabsPopover(tabs)
@@ -585,17 +599,29 @@ function pageDropdownItems(page: Page): VNode[] {
   ]
 }
 
-/** 分组行尾：MoreHorizontal 下拉（新建页面 / 编辑分组 / 删除分组） */
+/** 分组行尾：新建页面和更多操作 */
 function groupActions(group: Group): VNode {
   return h('div', { class: 'inline-flex items-center gap-1' }, [
+    h('button', {
+      type: 'button',
+      title: '新建页面',
+      'aria-label': '新建页面',
+      class: 'ft-action-hover p-1 hover:bg-black/10 dark:hover:bg-white/10 rounded',
+      onClick: (event: MouseEvent) => {
+        event.stopPropagation()
+        emit('addPage', group.id)
+      },
+    }, [h(Plus, { class: 'w-4 h-4' })]),
     renderMoreMenu(groupDropdownItems(group)),
   ])
 }
 
 /** 页面行尾：页签徽标 + MoreHorizontal 下拉（新建子页面 / 编辑 / 桌面快捷方式 / 删除） */
 function pageActions(nodeId: string, page: Page): VNode {
+  const tabs = pageTabsOf(nodeId)
   return h('div', { class: 'inline-flex items-center gap-1' }, [
-    renderTabBadge(nodeId),
+    tabs.some(tab => agentTabIds.value.has(tab.id)) && h(AgentBadge),
+    renderTabBadge(tabs),
     renderMoreMenu(pageDropdownItems(page)),
   ])
 }
@@ -771,6 +797,7 @@ onBeforeUnmount(() => {
                       :url="tab.url"
                     />
                     <span class="truncate">{{ tab.title || tab.url }}</span>
+                    <AgentBadge v-if="agentTabIds.has(tab.id)" />
                   </a>
                 </SidebarMenuSubButton>
                 <button

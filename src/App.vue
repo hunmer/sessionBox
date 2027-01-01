@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordingImportDialog from '@/components/debugger/RecordingImportDialog.vue'
 import { onMounted, onUnmounted, nextTick, ref, watch, computed, defineAsyncComponent } from 'vue'
 import { until, useEventListener } from '@vueuse/core'
 import { Camera, Copy, Info, Loader2, Printer, RotateCw, Save, Scan, Share2, SquareDashedMousePointer } from 'lucide-vue-next'
@@ -22,12 +23,18 @@ import BookmarkBar from '@/components/bookmarks/BookmarkBar.vue'
 import ProxyDialog from '@/components/proxy/ProxyDialog.vue'
 import SettingsDialog from '@/components/settings/SettingsDialog.vue'
 import UpdateNotification from '@/components/common/UpdateNotification.vue'
+import DeviceToggle from '@/components/common/DeviceToggle.vue'
+import ProxyStatusButton from '@/components/common/ProxyStatusButton.vue'
 import RightPanel from '@/components/common/RightPanel.vue'
 import InternalPageHost from '@/components/common/InternalPageHost.vue'
 import WindowResizeHandles from '@/components/common/WindowResizeHandles.vue'
 import SplitView from '@/components/tabs/SplitView.vue'
 import WebviewHost from '@/components/tabs/WebviewHost.vue'
 import AgentSpaceBar from '@/components/tabs/AgentSpaceBar.vue'
+import PageFindBar from '@/components/common/PageFindBar.vue'
+import type { PageMedia } from '../shared/media'
+import MediaControls from '@/components/common/MediaControls.vue'
+import StatusBarActions from '@/components/common/StatusBarActions.vue'
 import SiteDataPopover from '@/components/toolbar/SiteDataPopover.vue'
 import TabOverviewDialog from '@/components/tabs/TabOverviewDialog.vue'
 import NewTabDialog from '@/components/tabs/NewTabDialog.vue'
@@ -130,6 +137,19 @@ function handleBeforeUnload() {
   void splitStore.persistState()
 }
 
+const webTabId = computed(() => tabStore.isInternalPage ? null : tabStore.activeTabId)
+const pageMedia = ref<PageMedia | null>(null)
+useIpcEvent('tab:media', (tabId, state) => {
+  if (tabId === webTabId.value) pageMedia.value = state as PageMedia | null
+})
+useIpcEvent('tab:media-started', tabId => {
+  if (tabId === webTabId.value) void window.api.tab.watchMedia(webTabId.value)
+})
+watch(webTabId, tabId => {
+  pageMedia.value = null
+  void window.api.tab.watchMedia(tabId)
+}, { immediate: true })
+
 // 刷新当前激活标签页（状态栏左侧按钮）
 function reloadActiveTab() {
   if (tabStore.activeTabId) tabStore.reload(tabStore.activeTabId)
@@ -150,6 +170,28 @@ watch(() => tabStore.activeTabId, cancelPicker)
 useEventListener(window, 'keydown', event => {
   if (event.key === 'Escape') cancelPicker()
 })
+
+const findTabId = ref<string | null>(null)
+const findBar = ref<InstanceType<typeof PageFindBar> | null>(null)
+
+async function openPageFind() {
+  findTabId.value = webTabId.value
+  await nextTick()
+  findBar.value?.focus()
+}
+
+watch([webTabId, immersiveMode], () => { findTabId.value = null })
+
+async function copyPageUrl() {
+  const url = tabStore.activeTab?.url
+  if (!url) return
+  try {
+    await navigator.clipboard.writeText(url)
+    toast.success('已复制 URL')
+  } catch {
+    toast.error('复制 URL 失败')
+  }
+}
 
 async function sharePage(action: PageShareAction) {
   const tabId = tabStore.activeTabId
@@ -206,6 +248,13 @@ async function exportScreenshot(action: 'copy' | 'save') {
     previewBusy.value = false
   }
 }
+
+const hoveredUrl = ref('')
+const statusBarUrl = computed(() => hoveredUrl.value || tabStore.activeTab?.url || '就绪')
+useIpcEvent('tab:target-url', (tabId, url) => {
+  if (tabId === webTabId.value && typeof url === 'string') hoveredUrl.value = url
+})
+watch([webTabId, () => tabStore.activeTab?.url], () => { hoveredUrl.value = '' })
 
 // 状态栏 URL 点击进入编辑
 const isEditingStatusBarUrl = ref(false)
@@ -393,7 +442,7 @@ const immersiveContentInsetStyle = computed(() => {
     ? TAB_BAR_HEIGHT + (tabStore.activeTab ? TOOLBAR_HEIGHT : 0) + (tabStore.bookmarkBarVisible ? BOOKMARK_BAR_HEIGHT : 0)
     : 0)
   const rightInset = baseInset + (immersivePanelVisible.value.right ? RIGHT_PANEL_WIDTH : 0)
-  const bottomInset = baseInset + (immersivePanelVisible.value.bottom ? BOTTOM_PANEL_HEIGHT : 0)
+  const bottomInset = baseInset + (immersivePanelVisible.value.bottom || findTabId.value ? BOTTOM_PANEL_HEIGHT : 0)
   const leftInset = baseInset + (immersivePanelVisible.value.left ? immersiveLeftPanelWidth.value : 0)
 
   return {
@@ -663,7 +712,7 @@ watch(immersiveMode, (enabled) => {
 watch(() => ({
   top: immersivePanelVisible.value.top,
   right: immersivePanelVisible.value.right,
-  bottom: immersivePanelVisible.value.bottom,
+  bottom: immersivePanelVisible.value.bottom || !!findTabId.value,
   left: immersivePanelVisible.value.left
 }), () => {
   setForcedWebviewBlocked(false)
@@ -720,7 +769,7 @@ function toggleSidebarOrImmersivePanel() {
   }
 }
 
-/** 打开 Electron 应用自身的开发者工具（网页的开发者工具唯一入口在 TabLayoutMenu 菜单） */
+/** 打开 Electron 应用自身的开发者工具（网页开发者工具在底部信息栏） */
 function toggleAppDevTools() {
   window.api.window.toggleDevTools()
 }
@@ -764,7 +813,7 @@ const shortcutActionHandlers: Record<string, () => void> = {
     if (tab) tabStore.forceReload(tab.id)
   },
   'toggle-bookmark-bar': () => tabStore.toggleBookmarkBar(),
-  // 收藏切换与新增对话框在 TabLayoutMenu 内部，通过全局事件复用（与 new-container 同模式）
+  // 收藏切换与新增对话框在 StatusBarActions 内部，通过全局事件复用（与 new-container 同模式）
   'toggle-favorite': () => window.dispatchEvent(new CustomEvent('shortcut:toggle-favorite')),
   'open-downloads': () => tabStore.openInternalPage('downloads'),
   'open-history': () => tabStore.openInternalPage('history'),
@@ -978,7 +1027,16 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                   v-if="!immersiveMode"
                   class="absolute bottom-[3px] inset-x-0 z-20"
                 >
-                  <div class="h-6 w-full border-t bg-background/95 backdrop-blur-sm px-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <PageFindBar
+                    v-if="findTabId"
+                    ref="findBar"
+                    :tab-id="findTabId"
+                    @close="findTabId = null"
+                  />
+                  <div
+              v-else
+              class="h-6 w-full border-t bg-background/95 backdrop-blur-sm px-3 flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+            >
                     <div class="flex-1 flex items-center gap-2 min-w-0">
                       <!-- 刷新/加载中 -->
                       <Button
@@ -1013,10 +1071,10 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                         class="truncate cursor-text"
                         @click="startEditStatusBarUrl"
                       >
-                        {{ tabStore.activeTab?.url || '就绪' }}
+                        {{ statusBarUrl }}
                       </span>
                     </div>
-                    <div class="flex items-center gap-2 shrink-0 min-w-0 max-w-[45%]">
+                    <div class="flex items-center gap-2 min-w-0">
                       <template v-if="tabStore.activeProxyInfo">
                         <Switch
                           :model-value="proxyApplied"
@@ -1026,7 +1084,7 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                         <Badge
                           v-if="activeProxyBadgeText"
                           variant="outline"
-                          class="max-w-full truncate select-none"
+                          class="min-w-0 shrink truncate select-none"
                           :class="activeProxyBadgeClass"
                           :title="tabStore.activeProxyInfo?.error || tabStore.activeProxyInfo?.ip || activeProxyBadgeText"
                           @click="handleDetectProxy"
@@ -1034,28 +1092,8 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                           {{ activeProxyBadgeText }}
                         </Badge>
                       </template>
-                      <!-- 站点数据 -->
-                      <Popover v-model:open="siteDataPopoverOpen">
-                        <PopoverTrigger as-child>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            class="h-5 w-5 shrink-0 rounded-sm text-muted-foreground"
-                            :disabled="!tabStore.activeTabId || tabStore.isInternalPage"
-                            @mousedown.prevent
-                          >
-                            <Info class="w-3 h-3" />
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent
-                          side="top"
-                          :side-offset="4"
-                          align="end"
-                          class="w-80 p-0"
-                        >
-                          <SiteDataPopover @cleared="siteDataPopoverOpen = false" />
-                        </PopoverContent>
-                      </Popover>
+                      <ProxyStatusButton @open-full="proxyDialogOpen = true" />
+                      <DeviceToggle v-if="webTabId" :key="webTabId" :tab-id="webTabId" />
                       <Button
                         :variant="pickingTabId ? 'secondary' : 'ghost'"
                         size="icon"
@@ -1085,6 +1123,12 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent side="top" align="end">
+                          <DropdownMenuItem
+                            :disabled="!tabStore.activeTab?.url"
+                            @select="copyPageUrl"
+                          >
+                            <Copy /> 复制 URL
+                          </DropdownMenuItem>
                           <DropdownMenuItem @select="sharePage('screenshot')">
                             <Camera /> 页面截图
                           </DropdownMenuItem>
@@ -1096,6 +1140,38 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
+                      <MediaControls
+                        v-if="webTabId"
+                        :key="`media-${webTabId}`"
+                        :tab-id="webTabId"
+                        :url="tabStore.activeTab?.url || ''"
+                        :media="pageMedia"
+                      />
+                      <StatusBarActions @find="openPageFind" />
+                      <!-- 站点数据 -->
+                      <Popover v-model:open="siteDataPopoverOpen">
+                        <PopoverTrigger as-child>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            class="h-5 w-5 shrink-0 rounded-sm text-muted-foreground"
+                            :disabled="!tabStore.activeTabId || tabStore.isInternalPage"
+                            aria-label="查看信息"
+                            @mousedown.prevent
+                          >
+                            <Info class="w-3 h-3" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          side="top"
+                          :side-offset="4"
+                          align="end"
+                          class="w-80 p-0"
+                          @open-auto-focus.prevent
+                        >
+                          <SiteDataPopover @cleared="siteDataPopoverOpen = false" />
+                        </PopoverContent>
+                      </Popover>
                     </div>
                   </div>
                 </div>
@@ -1162,7 +1238,6 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
         >
           <RightPanel
             @open-settings="settingsDialogOpen = true; settingsInitialTab = $event || 'general'"
-            @open-proxy="proxyDialogOpen = true"
           />
         </div>
       </ResizablePanelGroup>
@@ -1322,25 +1397,30 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
           <div class="h-full border-l border-border bg-background/96 backdrop-blur-sm">
             <RightPanel
               @open-settings="settingsDialogOpen = true; settingsInitialTab = $event || 'general'"
-              @open-proxy="proxyDialogOpen = true"
             />
           </div>
         </div>
 
         <div
           class="absolute inset-x-0 bottom-0 z-40 overflow-hidden rounded-t-xl shadow-lg transition-all duration-300 ease-out"
-          :class="immersivePanelVisible.bottom ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0 pointer-events-none'"
+          :class="immersivePanelVisible.bottom || findTabId ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0 pointer-events-none'"
           @mouseenter="showImmersivePanel('bottom')"
           @mouseleave="scheduleHideImmersivePanel('bottom')"
         >
           <div class="relative pb-[3px]">
-            <div class="h-6 w-full border-t bg-background/95 px-3 text-[11px] text-muted-foreground backdrop-blur-sm flex items-center justify-between gap-2">
-              <span class="truncate">
-                {{ tabStore.activeTab?.url || '就绪' }}
+            <PageFindBar
+              v-if="findTabId"
+              ref="findBar"
+              :tab-id="findTabId"
+              @close="findTabId = null"
+            />
+            <div v-else class="h-6 w-full border-t bg-background/95 px-3 text-[11px] text-muted-foreground backdrop-blur-sm flex items-center justify-between gap-2">
+              <span class="truncate flex-1">
+                {{ statusBarUrl }}
               </span>
               <div
                 v-if="tabStore.activeProxyInfo"
-                class="flex max-w-[45%] shrink-0 items-center gap-2"
+                class="flex max-w-[45%] min-w-0 items-center gap-2"
               >
                 <Switch
                   :model-value="proxyApplied"
@@ -1350,7 +1430,7 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                 <Badge
                   v-if="activeProxyBadgeText"
                   variant="outline"
-                  class="max-w-full truncate select-none"
+                  class="min-w-0 shrink truncate select-none"
                   :class="activeProxyBadgeClass"
                   :title="tabStore.activeProxyInfo?.error || tabStore.activeProxyInfo?.ip || activeProxyBadgeText"
                   @click="handleDetectProxy"
@@ -1358,6 +1438,16 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
                   {{ activeProxyBadgeText }}
                 </Badge>
               </div>
+              <ProxyStatusButton @open-full="proxyDialogOpen = true" />
+              <DeviceToggle v-if="webTabId" :key="webTabId" :tab-id="webTabId" />
+              <MediaControls
+                v-if="webTabId"
+                :key="`media-${webTabId}`"
+                :tab-id="webTabId"
+                :url="tabStore.activeTab?.url || ''"
+                :media="pageMedia"
+              />
+              <StatusBarActions @find="openPageFind" />
             </div>
           </div>
           <Transition
@@ -1453,6 +1543,8 @@ useIpcEvent('shortcut', (actionId) => handleShortcutAction(actionId as string))
 
     <!-- 更新提示弹窗 -->
     <UpdateNotification />
+
+    <RecordingImportDialog />
 
     <!-- 全局 Toast 通知 -->
     <Toaster

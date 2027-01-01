@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import DeviceFrame from './DeviceFrame.vue'
+import type { DeviceState } from '../../../shared/device-profiles'
 import WebviewSkeleton from './WebviewSkeleton.vue'
 import { useTabStore } from '@/stores/tab'
 
@@ -16,6 +18,13 @@ type WebviewElement = HTMLElement & { getWebContentsId: () => number }
 
 const views = ref<Record<string, WebviewSpec>>({})
 const tabStore = useTabStore()
+interface Frame {
+  tabId: string
+  bounds: WebviewSpec['bounds']
+  device: DeviceState
+  scale: number
+}
+const frames = ref<Record<string, Frame>>({})
 
 // 占位仅覆盖 attach/扩展初始化期间的白屏；主进程上报首个 nav-state
 // （did-start-loading，页面开始加载）即移除，后续导航由 webview 自行渐进渲染
@@ -108,6 +117,11 @@ function bindElement(tabId: string, element: unknown) {
 
 onMounted(async () => {
   cleanups.push(
+    window.api.on('tab:phone-frame', payload => {
+      const frame = payload as Frame
+      if (frame.bounds) frames.value[frame.tabId] = frame
+      else delete frames.value[frame.tabId]
+    }),
     window.api.on('tab-webview:create', (payload) => addView(payload as WebviewSpec)),
     window.api.on('tab-webview:set-visible', (payload) => {
       const { tabId, visible, preview = false } = payload as Pick<WebviewSpec, 'tabId' | 'visible' | 'preview'>
@@ -148,6 +162,7 @@ onUnmounted(() => {
 
 <template>
   <div class="pointer-events-none fixed inset-0 z-[5]">
+    <DeviceFrame v-for="frame in frames" :key="'device-' + frame.tabId" v-bind="frame" />
     <template v-for="view in views" :key="view.tabId">
       <webview
         :ref="(element: unknown) => bindElement(view.tabId, element)"
@@ -164,6 +179,8 @@ onUnmounted(() => {
           transform: view.preview && !view.visible ? 'scale(.4)' : undefined,
           transformOrigin: 'top left',
           ...boundsStyle(view),
+          borderRadius: frames[view.tabId] && frames[view.tabId].device.kind !== 'desktop'
+            ? Math.round(frames[view.tabId].scale * 18) + 'px' : undefined,
           pointerEvents: view.visible ? 'auto' : 'none'
         }"
       />

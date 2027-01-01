@@ -20,6 +20,11 @@ export class JsonStore<T extends Record<string, any> = Record<string, any>> {
     return this.data
   }
 
+  replace(data: T): void {
+    writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf-8')
+    this.data = data
+  }
+
   get<K extends keyof T>(key: K): T[K] | undefined {
     return this.data[key]
   }

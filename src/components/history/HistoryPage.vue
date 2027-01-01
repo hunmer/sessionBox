@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { Search, Trash2, ExternalLink, Clock } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -85,6 +85,8 @@ function formatTime(ms: number): string {
 }
 
 onMounted(loadEntries)
+window.addEventListener('history-data-changed', loadEntries)
+onUnmounted(() => window.removeEventListener('history-data-changed', loadEntries))
 </script>
 
 <template>

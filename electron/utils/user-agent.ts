@@ -54,13 +54,20 @@ export const uaDebuggers = new WeakSet<Electron.Debugger>()
 
 export function applyUserAgent(wc: WebContents, userAgent = CHROME_UA): void {
   wc.setUserAgent(userAgent)
-  if (userAgent !== CHROME_UA || wc.debugger.isAttached()) return
-
   const debuggerApi = wc.debugger
+  const mobile = userAgent === MOBILE_CHROME_UA
+  if (userAgent !== CHROME_UA && !mobile) {
+    // 恢复自定义 UA 时清除本模块设置的 CDP 覆盖，不断开外部调试器。
+    if (uaDebuggers.has(debuggerApi) && debuggerApi.isAttached()) debuggerApi.detach()
+    return
+  }
+  if (debuggerApi.isAttached() && !uaDebuggers.has(debuggerApi)) return
   try {
-    debuggerApi.attach('1.3')
-    uaDebuggers.add(debuggerApi)
-    debuggerApi.once('detach', () => uaDebuggers.delete(debuggerApi))
+    if (!debuggerApi.isAttached()) {
+      debuggerApi.attach('1.3')
+      uaDebuggers.add(debuggerApi)
+      debuggerApi.once('detach', () => uaDebuggers.delete(debuggerApi))
+    }
     // 先排入命令再导航。新建视图在首次导航前可能没有渲染进程，不能在此等待。
     void debuggerApi.sendCommand('Emulation.setUserAgentOverride', {
       userAgent,
@@ -68,11 +75,11 @@ export function applyUserAgent(wc: WebContents, userAgent = CHROME_UA): void {
         brands: chromeBrands(CHROME_MAJOR),
         fullVersionList: chromeBrands(CHROME_VERSION),
         fullVersion: CHROME_VERSION,
-        platform: desktopPlatform,
-        platformVersion: process.getSystemVersion(),
-        architecture: process.arch.startsWith('arm') ? 'arm' : 'x86',
-        model: '',
-        mobile: false
+        platform: mobile ? 'Android' : desktopPlatform,
+        platformVersion: mobile ? '13.0.0' : process.getSystemVersion(),
+        architecture: mobile || process.arch.startsWith('arm') ? 'arm' : 'x86',
+        model: mobile ? 'Pixel 7' : '',
+        mobile
       }
     }).catch(error => {
       if (uaDebuggers.delete(debuggerApi) && debuggerApi.isAttached()) debuggerApi.detach()
@@ -110,7 +117,7 @@ function buildHintIdentity(userAgent: string): HintIdentity | null {
   if (/Android/.test(userAgent)) {
     platform = '"Android"'
     platformVersion = '"13.0.0"'
-    model = '"Pixel 7"'
+    model = JSON.stringify(userAgent.match(/Android [^;]+; ([^)]+)/)?.[1] ?? 'Pixel 7')
   } else if (/Macintosh|Mac OS X/.test(userAgent)) {
     platform = '"macOS"'
   } else if (/X11|Linux/.test(userAgent)) {
@@ -123,7 +130,7 @@ function buildHintIdentity(userAgent: string): HintIdentity | null {
     brands: format(major),
     fullVersionList: format(fullVersion),
     fullVersion: `"${fullVersion}"`,
-    mobile: /Android|iPhone|iPad|Mobile/.test(userAgent) ? '?1' : '?0',
+    mobile: /iPhone|Mobile/.test(userAgent) ? '?1' : '?0',
     platform,
     platformVersion,
     model

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import {
-  Settings, Palette, Settings2, LayoutList, Keyboard, Globe, Info, Download, Search, Box, Server, Bookmark, CloudCog, KeyRound, Puzzle
+  Settings, Palette, Settings2, LayoutList, Keyboard, Globe, Info, Download, Search, Box, Server, Bookmark, CloudCog, Puzzle
 } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import SettingsGeneral from './SettingsGeneral.vue'
@@ -33,9 +33,8 @@ const tabs = [
   { key: 'download', label: '下载', icon: Download },
   { key: 'search', label: '搜索', icon: Search },
   { key: 'plugins', label: '插件', icon: Puzzle },
-  { key: 'mcp', label: 'MCP', icon: Server },
-  { key: 'session-api', label: 'HTTP 服务', icon: KeyRound },
-  { key: 'sync', label: '数据同步', icon: CloudCog },
+  { key: 'mcp', label: '外部连接', icon: Server },
+  { key: 'sync', label: '数据', icon: CloudCog },
   { key: 'about', label: '关于', icon: Info }
 ]
 const activeTab = ref(tabs[0].key)
@@ -91,8 +90,11 @@ watch(() => props.open, (open) => {
           <SettingsDownload v-else-if="activeTab === 'download'" />
           <SettingsSearch v-else-if="activeTab === 'search'" />
           <SettingsPlugins v-else-if="activeTab === 'plugins'" />
-          <SettingsMCP v-else-if="activeTab === 'mcp'" />
-          <SettingsSessionApi v-else-if="activeTab === 'session-api'" />
+          <template v-else-if="activeTab === 'mcp'">
+            <SettingsMCP />
+            <hr class="my-6 border-border" />
+            <SettingsSessionApi />
+          </template>
           <SettingsSync v-else-if="activeTab === 'sync'" />
           <SettingsAbout v-else-if="activeTab === 'about'" />
         </div>

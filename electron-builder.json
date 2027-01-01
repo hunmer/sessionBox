@@ -20,6 +20,10 @@
   ],
   "protocols": [
     {
+      "name": "SessionBox",
+      "schemes": ["sessionbox"]
+    },
+    {
       "name": "HTTP",
       "schemes": [
         "http"
@@ -128,6 +132,7 @@
     }
   ],
   "compression": "store",
+  "asarUnpack": ["out/main/media.node"],
   "asar": true,
   "publish": {
     "provider": "github",

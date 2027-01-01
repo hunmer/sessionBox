@@ -13,12 +13,13 @@ defineOptions({
 
 const props = withDefaults(defineProps<ListboxFilterProps & {
   class?: HTMLAttributes["class"]
+  preserveInput?: boolean
   size?: "default" | "lg"
 }>(), {
   size: "default",
 })
 
-const delegatedProps = reactiveOmit(props, "class", "size")
+const delegatedProps = reactiveOmit(props, "class", "size", "preserveInput")
 
 const forwardedProps = useForwardProps(delegatedProps)
 
@@ -41,7 +42,7 @@ const { filterState } = useCommand()
     />
     <ListboxFilter
       v-bind="{ ...forwardedProps, ...$attrs }"
-      v-model="filterState.search"
+      :model-value="props.preserveInput ? props.modelValue : filterState.search"
       data-slot="command-input"
       auto-focus
       :class="cn(
@@ -49,6 +50,7 @@ const { filterState } = useCommand()
         props.size === 'lg' && 'h-12 text-base',
         props.class,
       )"
+      @update:model-value="filterState.search = $event"
     />
   </div>
 </template>

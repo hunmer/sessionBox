@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Bookmark, History, Download, Shield, Settings2, Network, Keyboard, Box, Radar, Puzzle, MessageSquare, Circle } from 'lucide-vue-next'
+import { Bookmark, History, Download, Settings2, Keyboard, Box, Radar, Puzzle, MessageSquare, Circle } from 'lucide-vue-next'
 import {
   ResizablePanelGroup,
   ResizablePanel,
@@ -25,10 +25,9 @@ import ExtensionActionList from '@/components/toolbar/ExtensionActionList.vue'
 import BookmarkMiniPopover from './BookmarkMiniPopover.vue'
 import HistoryMiniPopover from './HistoryMiniPopover.vue'
 import DownloadMiniPopover from './DownloadMiniPopover.vue'
-import ProxyMiniPopover from './ProxyMiniPopover.vue'
-import ProxyDialog from '@/components/proxy/ProxyDialog.vue'
 import ContainerMiniPopover from './ContainerMiniPopover.vue'
 import SnifferMiniPopover from './SnifferMiniPopover.vue'
+import PluginActionList from './PluginActionList.vue'
 import PluginMiniPopover from './PluginMiniPopover.vue'
 import RecordingMiniPopover from './RecordingMiniPopover.vue'
 import PluginSettings from '@/components/plugins/PluginSettings.vue'
@@ -45,15 +44,12 @@ const customizeOpen = ref(false)
 
 const emit = defineEmits<{
   openSettings: [tab?: string]
-  openProxy: []
 }>()
 
 /** 控制各 Popover 的打开状态 */
 const bookmarkOpen = ref(false)
 const historyOpen = ref(false)
 const downloadOpen = ref(false)
-const proxyOpen = ref(false)
-const proxyDialogOpen = ref(false)
 const containerOpen = ref(false)
 const snifferOpen = ref(false)
 const pluginOpen = ref(false)
@@ -69,7 +65,6 @@ function openFullPage(site: string) {
   bookmarkOpen.value = false
   historyOpen.value = false
   downloadOpen.value = false
-  proxyOpen.value = false
   containerOpen.value = false
   snifferOpen.value = false
   pluginOpen.value = false
@@ -79,13 +74,13 @@ function openFullPage(site: string) {
 </script>
 
 <template>
-  <div class="h-full w-full bg-background">
-    <ResizablePanelGroup direction="vertical">
+  <div class="flex h-full w-full flex-col items-center bg-background">
+    <ResizablePanelGroup direction="vertical" class="min-h-0 flex-1">
       <!-- 区域一：书签 / 历史 / 下载 Popover 入口（右键可自定义） -->
       <ResizablePanel :default-size="33">
         <ContextMenu>
           <ContextMenuTrigger as-child>
-            <div class="flex flex-col items-center justify-start gap-1 py-2 h-full">
+            <div class="flex flex-col items-center justify-start gap-1 py-2 h-full overflow-y-auto">
               <template
                 v-for="item in toolbarStore.visibleItems"
                 :key="item.id"
@@ -162,30 +157,6 @@ function openFullPage(site: string) {
                   </PopoverContent>
                 </Popover>
 
-                <!-- 代理切换 -->
-                <Popover
-                  v-else-if="item.id === 'proxy'"
-                  v-model:open="proxyOpen"
-                >
-                  <PopoverTrigger as-child>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8"
-                    >
-                      <Shield class="h-4 w-4" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    side="left"
-                    :side-offset="4"
-                    :collision-padding="30"
-                    class="p-0 w-auto overflow-hidden"
-                  >
-                    <ProxyMiniPopover @open-full="proxyOpen = false; proxyDialogOpen = true" />
-                  </PopoverContent>
-                </Popover>
-
                 <!-- 容器切换 -->
                 <Popover
                   v-else-if="item.id === 'container'"
@@ -234,30 +205,6 @@ function openFullPage(site: string) {
                   </PopoverContent>
                 </Popover>
 
-                <!-- 插件 -->
-                <Popover
-                  v-else-if="item.id === 'plugin'"
-                  v-model:open="pluginOpen"
-                >
-                  <PopoverTrigger as-child>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8"
-                    >
-                      <Puzzle class="h-4 w-4" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    side="left"
-                    :side-offset="4"
-                    :collision-padding="30"
-                    class="p-0 w-auto overflow-hidden"
-                  >
-                    <PluginMiniPopover @open-full="openFullPage('sessionbox://plugins')" />
-                  </PopoverContent>
-                </Popover>
-
                 <!-- 网页调试 -->
                 <Popover
                   v-else-if="item.id === 'debugger'"
@@ -296,18 +243,6 @@ function openFullPage(site: string) {
                 >
                   <MessageSquare class="h-4 w-4" />
                 </Button>
-
-                <!-- 快捷键速查 -->
-                <Button
-                  v-else-if="item.id === 'shortcut'"
-                  variant="ghost"
-                  size="icon"
-                  class="h-8 w-8"
-                  title="快捷键速查 (Ctrl+/)"
-                  @click="shortcutStore.toggleHelp()"
-                >
-                  <Keyboard class="h-4 w-4" />
-                </Button>
               </template>
             </div>
           </ContextMenuTrigger>
@@ -322,23 +257,57 @@ function openFullPage(site: string) {
 
       <ResizableHandle />
 
-      <!-- 区域二：扩展列表（垂直模式） -->
+      <!-- 区域二：插件入口 -->
       <ResizablePanel :default-size="33">
-        <div class="flex flex-col items-center justify-center py-2 h-full overflow-y-auto" />
+        <div class="flex flex-col items-center justify-start gap-1 py-2 h-full overflow-y-auto">
+          <Popover
+            v-if="toolbarStore.visibleItems.some(item => item.id === 'plugin')"
+            v-model:open="pluginOpen"
+          >
+            <PopoverTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="h-8 w-8 shrink-0"
+                title="插件管理"
+              >
+                <Puzzle class="h-4 w-4" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="left"
+              :side-offset="4"
+              :collision-padding="30"
+              class="p-0 w-auto overflow-hidden"
+            >
+              <PluginMiniPopover @open-full="openFullPage('sessionbox://plugins')" />
+            </PopoverContent>
+          </Popover>
+          <PluginActionList />
+        </div>
       </ResizablePanel>
 
       <ResizableHandle />
 
-      <!-- 区域三：设置 / 代理入口 -->
+      <!-- 区域三：扩展入口 -->
       <ResizablePanel :default-size="34">
-        <div class="flex flex-col items-center justify-end gap-1 py-2 h-full">
-          <ExtensionActionList vertical />
+        <div class="flex flex-col items-center overflow-y-auto py-2 h-full">
+          <ExtensionActionList vertical class="mt-auto shrink-0" />
         </div>
       </ResizablePanel>
     </ResizablePanelGroup>
 
-    <!-- 代理管理对话框 -->
-    <ProxyDialog v-model:open="proxyDialogOpen" />
+    <!-- 快捷键速查 -->
+    <Button
+      v-if="toolbarStore.visibleItems.some(item => item.id === 'shortcut')"
+      variant="ghost"
+      size="icon"
+      class="mb-2 h-8 w-8 shrink-0"
+      title="快捷键速查 (Ctrl+/)"
+      @click="shortcutStore.toggleHelp()"
+    >
+      <Keyboard class="h-4 w-4" />
+    </Button>
 
     <!-- 工具栏自定义对话框 -->
     <ToolbarCustomizeDialog v-model:open="customizeOpen" />

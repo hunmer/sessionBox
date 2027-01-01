@@ -52,15 +52,20 @@ for (const [file, factory, collection, lookup] of [
 test('侧栏只分组一次，保留标签顺序并响应页面归属变动', () => {
   let reads = 0
   const tabs = vue.reactive([{ id: 'b', pageId: 'p' }, { id: 'a', pageId: 'p' }])
+  const mcp = vue.reactive({ spaces: [{ tabId: 'a', control: 'agent' }] })
   const stores = {
+    useMcpStore: () => mcp,
     usePageStore: () => ({ pages: [] }), useContainerStore: () => ({}),
     useTabStore: () => ({ get sortedTabs() { reads++; return tabs } }),
   }
-  const { pageTabsOf } = run(setup('./components/sidebar/GroupList.vue') + '\nexport { pageTabsOf }', {
+  const { pageTabsOf, agentTabIds } = run(setup('./components/sidebar/GroupList.vue') + '\nexport { pageTabsOf, agentTabIds }', {
     require: id => id === 'vue' ? { ...vue, onBeforeUnmount() {} } : stores,
     defineProps() {}, defineEmits() {}, localStorage: { getItem: () => null },
   })
   assert.deepEqual(pageTabsOf('p').map(t => t.id), ['b', 'a'])
+  assert.deepEqual([...agentTabIds.value], ['a'])
+  mcp.spaces = [{ tabId: 'a', control: 'user' }]
+  assert.equal(agentTabIds.value.size, 0)
   assert.deepEqual(pageTabsOf('q'), [])
   assert.equal(reads, 1)
   tabs[0].pageId = 'q'
@@ -589,4 +594,57 @@ test('录制按主域名筛选，保留子域名搜索与卡片信息', () => {
   assert.equal(page.filtered.value.length, 2)
   page.query.value = 'b.example'
   assert.deepEqual(page.filtered.value.map(card => card.host), ['b.example.com'])
+})
+
+test('历史记录仅合并连续相同的 URL，保留最新标题和时间', async () => {
+  const rows = []
+  const history = {
+    add: entry => rows.push({ ...entry, id: rows.length + 1 }),
+    count: () => rows.length,
+    orderBy: () => ({ last: () => rows.at(-1) }),
+    update: (id, changes) => Object.assign(rows[id - 1], changes),
+  }
+  const db = { history, transaction: (_, table, write) => write() }
+  let now = 0
+  const { useHistoryStore } = run(read('./stores/history.ts'), {
+    Date: { now: () => ++now },
+    require: id => id === 'pinia' ? { defineStore: (_, setup) => setup } : { db, MAX_HISTORY: 100 },
+  })
+  const store = useHistoryStore()
+  await store.addHistory('https://a.test', '旧')
+  await store.addHistory('https://a.test', '新')
+  await store.addHistory('https://b.test', '其他')
+  await store.addHistory('https://a.test', '再次访问')
+  assert.deepEqual(rows.map(({ title, time }) => [title, time]), [['新', 2], ['其他', 3], ['再次访问', 4]])
+})
+
+test('录制预览按顺序展示步骤，切换请求时重新折叠，重复点击只确认一次', async () => {
+  const events = {}, results = []
+  const dialog = run(setup('./components/debugger/RecordingImportDialog.vue') +
+    '\nexport { preview, expanded, respond }', {
+    window: { api: { debugger: { resolveRecordingImport: async (...args) => results.push(args) } } },
+    require: id => id === 'vue' ? vue : { useIpcEvent: (name, fn) => { events[name] = fn } },
+  })
+  const open = events['recording:preview']
+  open({ id: 'first', steps: [{ type: 'click' }, { type: 'input' }] })
+  open({ id: 'second', steps: [{ type: 'scroll' }] })
+  assert.equal(dialog.expanded.value, false)
+  dialog.expanded.value = true
+  assert.deepEqual(dialog.preview.value.steps.map(step => step.type), ['click', 'input'])
+  dialog.expanded.value = false
+  assert.equal(dialog.preview.value.id, 'first')
+  dialog.expanded.value = true
+  await Promise.all([dialog.respond(true), dialog.respond(true)])
+  assert.equal(dialog.preview.value.id, 'second')
+  assert.equal(dialog.expanded.value, false)
+  await dialog.respond(false)
+  assert.equal(dialog.preview.value, undefined)
+  assert.deepEqual(results, [['first', true], ['second', false]])
+})
+
+test('数据设置同时提供数据同步和数据管理', () => {
+  assert.ok(setup('./components/settings/SettingsDialog.vue').includes("key: 'sync', label: '数据'"))
+  const template = parse(read('./components/settings/SettingsSync.vue')).descriptor.template.content
+  assert.match(template, /数据同步/)
+  assert.match(template, /<SettingsDataManagement/)
 })

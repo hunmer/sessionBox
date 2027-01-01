@@ -1,3 +1,4 @@
+import { quickPhone, type DeviceState } from '../../../shared/device-profiles'
 import type { BrowserWindow, NativeImage, WebContents, WebContentsView } from 'electron'
 import type { CursorOptions } from '../../../shared/mcp'
 import { setAgentGlow } from './agent-glow'
@@ -16,12 +17,16 @@ export abstract class BaseTabView {
   private agentControlled = false
   private cursor?: CursorOptions
   private bounds?: TabViewBounds
+  private pane?: TabViewBounds
+  private device: DeviceState | null = null
+  private deviceScale = 0
   private endPreview?: () => void
   private preview?: Promise<NativeImage | null>
 
   constructor(
     public readonly tabId: string,
-    public readonly webContents: WebContents
+    public readonly webContents: WebContents,
+    protected readonly mainWindow: BrowserWindow
   ) {}
 
   isVisible(): boolean {
@@ -37,6 +42,7 @@ export abstract class BaseTabView {
     this.restoreLayout()
     this.applyVisible(visible)
     this.visible = visible
+    if (this.device) this.syncDeviceFrame()
     if (this.agentControlled) this.setAgentIndicators(visible)
   }
 
@@ -56,13 +62,69 @@ export abstract class BaseTabView {
     void setAgentPointer(this.webContents, active, this.cursor)
   }
 
-  setBounds(bounds: TabViewBounds): void {
+  get paneBounds() { return this.pane }
+
+  setMobileMode(mobile: boolean): void {
+    this.setDevice(mobile ? quickPhone : null)
+  }
+
+  setDevice(device: DeviceState | null): void {
+    if (this.device === device) return
+    this.device = device
+    if (this.pane) this.layout(this.pane, true)
+    if (!device) this.syncDeviceFrame()
+  }
+
+  private syncDeviceFrame(): void {
+    if (this.mainWindow.isDestroyed()) return
+    this.mainWindow.webContents.send('on:tab:phone-frame', {
+      tabId: this.tabId, device: this.device, scale: this.deviceScale,
+      bounds: this.device && this.deviceScale ? this.visibleBounds ?? null : null
+    })
+  }
+
+  setBounds(pane: TabViewBounds): void {
+    this.pane = pane
+    this.layout(pane, false)
+  }
+
+  private layout(pane: TabViewBounds, changed: boolean): void {
+    const device = this.device
+    let bounds = pane
+    const scale = device && pane.width > 0 && pane.height > 0
+      ? Math.min(1, (pane.width - 32) / device.width, (pane.height - 48) / device.height)
+      : 0
+    const fit = Math.max(0, scale)
+    if (device && fit) {
+      const width = Math.round(device.width * fit)
+      const height = Math.round(device.height * fit)
+      bounds = {
+        x: pane.x + Math.round((pane.width - width) / 2),
+        y: pane.y + Math.round((pane.height - height) / 2),
+        width, height
+      }
+    }
     const prev = this.bounds
-    if (prev && prev.x === bounds.x && prev.y === bounds.y
+    if (!changed && prev && fit === this.deviceScale && prev.x === bounds.x && prev.y === bounds.y
       && prev.width === bounds.width && prev.height === bounds.height) return
     this.restoreLayout()
     this.applyBounds(bounds)
+    if (changed || fit !== this.deviceScale) {
+      if (device && fit) {
+        const size = { width: device.width, height: device.height }
+        this.webContents.enableDeviceEmulation({
+          screenPosition: device.kind === 'desktop' ? 'desktop' : 'mobile',
+          screenSize: size, viewSize: size, viewPosition: { x: 0, y: 0 },
+          deviceScaleFactor: 0, scale: fit
+        })
+      } else if (this.deviceScale) {
+        this.webContents.disableDeviceEmulation()
+      }
+      this.setScreenRadius(device?.kind === 'desktop' ? 0 : Math.round(18 * fit))
+      this.deviceScale = fit
+    }
     this.bounds = { ...bounds }
+    if (device && this.visible) this.syncDeviceFrame()
   }
 
   capturePreview(): Promise<NativeImage | null> {
@@ -102,6 +164,8 @@ export abstract class BaseTabView {
     this.applyBounds(this.bounds ?? { x: 0, y: 0, width: 0, height: 0 })
   }
 
+  protected setScreenRadius(_radius: number): void {}
+
   protected abstract preparePreview(bounds: TabViewBounds): () => void
   protected abstract applyVisible(visible: boolean): void
   protected abstract applyBounds(bounds: TabViewBounds): void
@@ -112,9 +176,9 @@ export class BrowserContentTabView extends BaseTabView {
   constructor(
     tabId: string,
     private readonly view: WebContentsView,
-    private readonly mainWindow: BrowserWindow
+    mainWindow: BrowserWindow
   ) {
-    super(tabId, view.webContents)
+    super(tabId, view.webContents, mainWindow)
     mainWindow.contentView.addChildView(view)
   }
 
@@ -129,6 +193,10 @@ export class BrowserContentTabView extends BaseTabView {
     }
   }
 
+  protected setScreenRadius(radius: number): void {
+    this.view.setBorderRadius(radius)
+  }
+
   protected applyVisible(visible: boolean): void {
     this.view.setVisible(visible)
   }
@@ -138,6 +206,7 @@ export class BrowserContentTabView extends BaseTabView {
   }
 
   destroy(): void {
+    this.setVisible(false)
     if (!this.mainWindow.isDestroyed()) {
       this.view.setVisible(false)
       this.view.setBounds({ x: 0, y: 0, width: 0, height: 0 })
@@ -151,9 +220,9 @@ export class WebviewTabView extends BaseTabView {
   constructor(
     tabId: string,
     webContents: WebContents,
-    private readonly mainWindow: BrowserWindow
+    mainWindow: BrowserWindow
   ) {
-    super(tabId, webContents)
+    super(tabId, webContents, mainWindow)
   }
 
   protected preparePreview(bounds: TabViewBounds): () => void {
@@ -171,6 +240,7 @@ export class WebviewTabView extends BaseTabView {
   }
 
   destroy(): void {
+    this.setVisible(false)
     this.send('on:tab-webview:destroy', { tabId: this.tabId })
   }
 

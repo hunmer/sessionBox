@@ -40,3 +40,17 @@ test('unknown ids are dropped and duplicates removed', () => {
   assert.ok(!merged.some((e) => e.id === 'gone'))
   assert.equal(merged.length, TOOLBAR_ITEMS.length)
 })
+
+test('legacy proxy entry is removed from the right toolbar', () => {
+  const merged = mergeToolbarConfig([{ id: 'proxy', visible: true }])
+  assert.ok(!merged.some((item) => item.id === 'proxy'))
+})
+
+test('页内搜索移到底栏后，右侧工具栏忽略旧搜索配置并保留其他项显隐', () => {
+  const items = mergeToolbarConfig([{ id: 'bookmark', visible: false }])
+  assert.equal(items[0].visible, false)
+  assert.ok(!items.some(item => item.id === 'find'))
+  for (const visible of [true, false]) {
+    assert.deepEqual(mergeToolbarConfig([{ id: 'find', visible }, ...items]), items)
+  }
+})

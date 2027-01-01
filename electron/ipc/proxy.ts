@@ -58,7 +58,7 @@ export function registerProxyIpcHandlers(): void {
   })
 }
 
-async function hotUpdateProxy(proxyId: string, isDelete = false): Promise<void> {
+export async function hotUpdateProxy(proxyId: string, isDelete = false): Promise<void> {
   const proxy = isDelete ? null : getProxyById(proxyId)
   const containers = listContainers()
 
