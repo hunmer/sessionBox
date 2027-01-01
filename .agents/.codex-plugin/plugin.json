@@ -1,0 +1,18 @@
+{
+  "name": "sessionbox",
+  "version": "1.0.0",
+  "description": "连接本机 SessionBox，操作已有标签页、并行浏览工作区、交接控制权并保存可回放的表单流程。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "SessionBox",
+    "shortDescription": "使用 SessionBox 的登录态操作网页并保存流程",
+    "longDescription": "先在 SessionBox 的设置中开启 MCP。插件优先使用 MCP 工具，工具不可用时可通过随附的 Node.js 脚本连接同一本机服务。",
+    "category": "Productivity",
+    "defaultPrompt": [
+      "列出 SessionBox 中已打开的标签页。",
+      "用 SessionBox 读取当前页面并总结要点。",
+      "把本次 SessionBox 操作保存为可填写的表单流程。"
+    ]
+  }
+}

@@ -1,5 +1,18 @@
 # 用 MCP 操作 SessionBox 工作区
 
+## 通过 GitHub 安装 Codex 插件
+
+先在 SessionBox 的「设置 → MCP」开启服务。使用支持 `codex plugin` 的 CLI 执行以下命令。
+
+```sh
+codex plugin marketplace add "https://github.com/hunmer/sessionBox.git"
+codex plugin add "sessionbox@sessionbox-local"
+```
+
+插件包含 SessionBox 技能和默认 MCP 地址 `http://127.0.0.1:9527/mcp`，无需再执行下方的手动配置。新建 Codex 会话，输入「用 SessionBox 列出已打开的标签页」即可验证。HTTP 备用脚本需要 Node.js 18 或以上版本。
+
+## 手动配置 MCP
+
 在「设置 → MCP」开启服务。使用 Codex CLI 时运行下方命令，然后新开会话。也可以在 [Codex 的 MCP 配置](https://developers.openai.com/codex/mcp/)或其他支持 Streamable HTTP 的客户端里填写同一地址。
 
 ```sh
