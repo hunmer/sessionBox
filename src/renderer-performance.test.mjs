@@ -648,3 +648,29 @@ test('数据设置同时提供数据同步和数据管理', () => {
   assert.match(template, /数据同步/)
   assert.match(template, /<SettingsDataManagement/)
 })
+
+test('脚本录制面板只向同源页面发出一次参数化运行请求并显示校验结果', async () => {
+  const calls = []
+  const store = vue.reactive({ activeTab: { id: 'tab', url: 'https://app.test:8443/start' } })
+  const panel = run(setup('./components/debugger/ScriptRecording.vue') +
+    '\nexport { play, params, output, status, error }', {
+    require: id => id === 'vue' ? vue : { useTabStore: () => store },
+    defineProps: () => ({ script: { id: 'script1', origin: 'https://app.test', keys: ['size'] } }),
+    window: { api: { debugger: { runScriptRecording: async (...args) => {
+      calls.push(args)
+      return { success: true, checked: true, result: 7 }
+    } } } },
+  })
+  assert.deepEqual(JSON.parse(panel.params.value), { size: '' })
+  await panel.play()
+  assert.equal(calls.length, 0)
+  store.activeTab.url = 'https://app.test/page'
+  panel.params.value = '{'
+  await panel.play()
+  assert.match(panel.error.value, /JSON/)
+  panel.params.value = '{"size":6}'
+  await Promise.all([panel.play(), panel.play()])
+  assert.deepEqual(calls, [['tab', 'script1', { size: 6 }]])
+  assert.equal(panel.status.value, '校验通过')
+  assert.equal(panel.output.value, '7')
+})

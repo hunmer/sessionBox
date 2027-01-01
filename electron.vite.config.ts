@@ -67,7 +67,9 @@ export default defineConfig({
         output: {
           // 将 MCP 和主进程共用的模块单独打包，避免懒加载时回载 Electron 入口并重复注册协议。
           manualChunks(id) {
-            if (id.includes('commonjsHelpers') || id.includes('/ajv/') || id.endsWith('/mcp/spaces.ts')) {
+            if (id.includes('commonjsHelpers') || id.includes('/ajv/') || id.includes('/zod/') ||
+                id.endsWith('/mcp/spaces.ts') || id.endsWith('/services/script-recording.ts') ||
+                id.endsWith('/services/recording-links.ts')) {
               return 'mcp-shared'
             }
           }

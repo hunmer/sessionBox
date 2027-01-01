@@ -5,10 +5,13 @@
 import { BrowserWindow, app, webContents } from 'electron'
 import { join } from 'path'
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync } from 'fs'
+import * as store from './store'
+import * as bookmarkStore from './bookmark-store'
 import { listTabs, createTab, listPages, getPageById, getGroupById } from './store'
 import { webviewManager } from './webview-manager'
 import { extractPageSummary, extractPageMarkdown, extractInteractiveNodes, extractInteractiveNodeDetail } from './page-extractor'
 import { writeSkill, readSkill, listSkills, searchSkill } from './skill-store'
+import { playScriptRecording } from './script-recording'
 import { playActionRun } from './action-player'
 import type { ActionRun } from './action-recorder'
 
@@ -427,7 +430,7 @@ export async function executeRecordingTool(name: string, args: Record<string, un
   const id = String(args.id || '')
   if (name === 'list_recordings') {
     return readdirSync(dir).filter(file => file.endsWith('.json')).map(file => {
-      try { const item = JSON.parse(readFileSync(join(dir, file), 'utf8')); return { id: item.id || file.slice(0, -5), name: item.name, stepCount: item.steps?.length || 0, initialUrl: item.initialUrl || '', updatedAt: item.updatedAt || item.createdAt || 0 } } catch { return null }
+      try { const item = JSON.parse(readFileSync(join(dir, file), 'utf8')); return { id: item.id || file.slice(0, -5), kind: item.kind, name: item.name, stepCount: item.steps?.length || 0, initialUrl: item.initialUrl || '', updatedAt: item.updatedAt || item.createdAt || 0 } } catch { return null }
     }).filter(Boolean)
   }
   if (name === 'get_recording') {
@@ -465,6 +468,7 @@ export async function executeRecordingTool(name: string, args: Record<string, un
   try {
     const item = JSON.parse(readFileSync(filePath, 'utf8'))
     if (name === 'update_recording') {
+      if (item.kind === 'web-script' && (args.steps || args.initialUrl !== undefined)) return { error: '请验证后另存 JS 脚本' }
       if (args.name !== undefined) item.name = String(args.name)
       if (args.initialUrl !== undefined) item.initialUrl = String(args.initialUrl)
       if (Array.isArray(args.steps)) { item.steps = args.steps; item.stepCount = args.steps.length }
@@ -475,6 +479,11 @@ export async function executeRecordingTool(name: string, args: Record<string, un
       const tabId = String(args.tabId || webviewManager.getActiveTabId() || '')
       const wc = getWebContentsFromManager(tabId)
       if (!wc) return { error: '目标标签页不存在' }
+      if (item.kind === 'web-script') {
+        if (Array.isArray(args.overrides) && args.overrides.length) return { error: '脚本录制仅支持 parameters' }
+        return playScriptRecording({ store, bookmarkStore, webviewManager, mainWindow: webviewManager.getMainWindow() },
+          tabId, id, (args.parameters ?? {}) as Record<string, unknown>)
+      }
       const sourceRun = { id: item.id, partition: item.partition || 'default', startedAt: item.createdAt || Date.now(), endedAt: item.updatedAt || null, initialUrl: item.initialUrl || '', steps: item.steps || [] } as ActionRun
       const overrideResult = applyRecordingOverrides(sourceRun, Array.isArray(args.overrides) ? args.overrides : [])
       const run = replaceRecordingParams(overrideResult.run, (args.parameters || {}) as Record<string, unknown>)

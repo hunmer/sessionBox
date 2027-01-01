@@ -3,6 +3,10 @@ import type { Tab, Workspace } from '../../../shared/models'
 import { pluginEventBus } from '../plugin-event-bus'
 import type { ToolContext } from './types'
 import type { WorkflowDraft } from './workflow-draft'
+import type { ScriptDraft } from '../script-recording'
+import type { DebugSession } from './debug-session'
+
+export const pauseMessage = 'JavaScript paused. Use browser_debugger status then resume. Do not replay actions.'
 
 interface Task {
   id: string
@@ -15,6 +19,9 @@ interface Task {
   state: AgentSpace
   clearPointer: () => void
   running?: AbortController
+  debug?: DebugSession
+  script?: ScriptDraft
+  dom?: { origin: string; lines: string[] }
 }
 
 export function webUrl(url: string): string {
@@ -207,6 +214,8 @@ class AgentSpaces {
       task.state.control = 'user'
       if (action === 'stop') this.tasks.delete(workspaceId)
       task.running?.abort(new Error('User took control or stopped the task'))
+      task.script = task.dom = undefined
+      task.debug?.close()
       task.clearPointer()
     } else {
       throw new Error('Invalid control action')
@@ -227,6 +236,7 @@ class AgentSpaces {
     timeoutMs = 25_000) {
     if (task.state.control !== 'agent') throw new Error('Under user control. Wait for resume.')
     if (task.running) throw new Error('Space busy')
+    if (task.debug?.isPaused) throw Error(pauseMessage)
     const controller = task.running = new AbortController()
     const signal = AbortSignal.any(caller ? [controller.signal, caller] : [controller.signal])
     const timer = setTimeout(() => controller.abort(new Error('Browser task timed out')), timeoutMs)

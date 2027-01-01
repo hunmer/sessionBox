@@ -3,6 +3,9 @@ import type { WorkflowResume } from '../../shared/workflow'
 
 export function createDebuggerApi() {
   return {
+    runScriptRecording: (tabId: string, id: string, params: Record<string, unknown>):
+      Promise<{ success: boolean; error?: string; result?: unknown; checked?: boolean }> =>
+      ipcRenderer.invoke('debugger:run-script-recording', tabId, id, params),
     runWorkflow: (wcId: number, presetId: string, values: Record<string, string | boolean | File> = {}, preview = true, token?: string):
       Promise<{ success: boolean; message: string; resume?: WorkflowResume }> => {
       const files: string[] = []

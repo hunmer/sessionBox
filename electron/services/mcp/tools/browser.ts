@@ -1,4 +1,6 @@
 import { screen } from 'electron'
+import { registerScriptTool } from './script'
+import { registerDebugTools } from './debug'
 import type { WorkflowTarget } from '../../../../shared/workflow'
 import { recordStep, saveWorkflow } from '../workflow-draft'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -142,5 +144,5 @@ export function registerBrowserTools(server: McpServer, ctx: ToolContext): numbe
         return failure(error)
       }
     })
-  return 2
+  return 2 + registerDebugTools(server, ctx) + registerScriptTool(server, ctx)
 }

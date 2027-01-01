@@ -31,7 +31,7 @@ function matchesActiveSite(item: Preset): boolean {
 
 function disabledReason(item: Preset): string {
   if (!item.enabled) return '录制已禁用'
-  if (item.kind === 'web-workflow') return ''
+  if (item.kind === 'web-workflow' || item.kind === 'web-script') return ''
   if (!activeTab.value || activeTab.value.url?.startsWith('sessionbox://')) return '请先打开网页标签页'
   if (!item.initialUrl) return '录制没有起始网站信息'
   if (!matchesActiveSite(item)) return `仅支持在 ${siteKey(item.initialUrl) || item.initialUrl} 网站执行`
@@ -45,7 +45,7 @@ onMounted(async () => {
 async function execute(item: Preset) {
   const reason = disabledReason(item)
   if (reason) return toast.error(reason)
-  if (item.kind === 'web-workflow') return emit('open-full', item.id)
+  if (item.kind === 'web-workflow' || item.kind === 'web-script') return emit('open-full', item.id)
   const currentTabId = tabStore.activeTabId
   if (!currentTabId) return toast.error('没有当前网页标签页')
   tabs.value = await window.api.debugger.getTabs()
@@ -74,12 +74,12 @@ async function execute(item: Preset) {
     </div>
     <ScrollArea class="h-72 border-t">
       <div v-for="item in visiblePresets" :key="item.id" class="flex items-center border-b hover:bg-muted/60">
-        <button class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50" :disabled="!!disabledReason(item)" :title="disabledReason(item) || (item.kind === 'web-workflow' ? '打开流程表单' : '在当前标签页执行')" @click="execute(item)">
+        <button class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50" :disabled="!!disabledReason(item)" :title="disabledReason(item) || (item.kind === 'web-script' ? '打开脚本参数面板' : item.kind === 'web-workflow' ? '打开流程表单' : '在当前标签页执行')" @click="execute(item)">
           <img v-if="item.initialUrl" :src="getFaviconUrl(item.initialUrl)" alt="" class="h-4 w-4 shrink-0 rounded-sm" @error="($event.target as HTMLImageElement).style.display = 'none'">
           <Globe v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
           <Play class="h-3.5 w-3.5 shrink-0" :class="disabledReason(item) ? 'text-muted-foreground' : 'text-primary'" />
           <span class="min-w-0 flex-1 truncate text-xs">{{ item.name }}</span>
-          <Badge variant="secondary" class="text-[10px]">{{ item.kind === 'web-workflow' ? '填表' : item.stepCount + ' 步' }}</Badge>
+          <Badge variant="secondary" class="text-[10px]">{{ item.kind === 'web-script' ? 'JS' : item.kind === 'web-workflow' ? '填表' : item.stepCount + ' 步' }}</Badge>
         </button>
         <Button variant="ghost" size="icon" class="mr-1 h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" title="删除录制" @click="deleteDialog?.requestDelete(item)">
           <Trash2 class="h-3.5 w-3.5" />

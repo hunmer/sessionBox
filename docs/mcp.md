@@ -49,7 +49,7 @@ Agent 控制的网页四周会显示呼吸流光。切到后台、用户接管�
 
 只有本连接创建且来源为 Agent 的工作区可被清理。用户创建、来源不明、默认或正在接管的工作区均受保护。若用户添加了分组或标签、固定或移走任务标签，Agent 也不能删除该工作区。
 
-## 两个工具
+## 页面操作
 
 `browser_space` 可以接管已有页面，或新建工作区与受控标签。默认不切换前台，传 `show: true` 则切换过去。每个连接只能使用自己的任务，每个工作区同时允许一个任务，最多同时存在 12 个任务。
 
@@ -124,6 +124,68 @@ Agent 控制的网页四周会显示呼吸流光。切到后台、用户接管�
 - 支持 `move`、`click`、`fill`、`file`、`select`、`check`、`press`、`scroll`、`wait`。上传、原生下拉框和复选框用 `ref` 定位，`text` 分别传本机文件绝对路径、选项值或字符串 `"true"` / `"false"`。按键用 `key`，支持 Enter、Tab、Escape、Space、Backspace、Delete、方向键、Home、End 和 PageUp/PageDown。滚动用 `dy`，向下为正。短等待用 `ms`，上限 3000。
 - 每批最多 16 步，按顺序执行，遇错即停。不同工作区可并行，同一工作区一次执行一批。单批最多 25 秒。
 - 默认每批只返回一次文本快照，正文限 2400 字符，`limit` 范围为 80–12000。只需执行时用 `view: "none"`。画布等场景可用 `view: "image"` 在后台取 JPEG 和 CSS 视口尺寸。若页面没有可用画面，可调用 `browser_space` 的 `show` 后重试，或继续读取文本。元素引用暂不穿透 iframe。
-- 精简入口只发布两个工具。接管沿用 `browser_space`，无须再加载旧版的 25 个工具。客户端缓存、按需发现和页面内容都会影响实际用量。
+
+## 调试网页
+
+`/mcp` 和 `/sse` 均提供以下三个工具。先用 `browser_space` 的 `attach` 或 `create` 获得控制权。以下示例逐行调用，按实际结果替换 ID、引用和行列号。
+
+```text
+browser_network  {"space":"s1","op":"start"}
+browser_page     {"space":"s1","actions":[{"op":"click","ref":"@1.0"}]}
+browser_network  {"space":"s1","op":"list","filter":"/find"}
+browser_network  {"space":"s1","op":"detail","requestId":"123.1"}
+browser_network  {"space":"s1","op":"body","requestId":"123.1"}
+browser_source   {"space":"s1","op":"search","query":"submitQuery"}
+browser_source   {"space":"s1","op":"read","scriptId":"7","line":5,"limit":10}
+browser_debugger {"space":"s1","op":"set","scriptId":"7","line":5,"column":3}
+```
+
+重新读取页面，触发一次待调试操作。命中断点后，页面批次可能返回 `JavaScript paused`。已派发的动作不会撤销，别直接重试。此时可执行以下操作。
+
+```text
+browser_debugger {"space":"s1","op":"status"}
+browser_debugger {"space":"s1","op":"variables","frame":0,"scope":0}
+browser_debugger {"space":"s1","op":"stepOver"}
+browser_debugger {"space":"s1","op":"status"}
+browser_debugger {"space":"s1","op":"resume"}
+browser_debugger {"space":"s1","op":"close"}
+```
+
+- 网络采集只记录 `start` 之后的事件。`list`、`console`、`websocket` 各保留最近 200 条，可传 `filter`，按新到旧返回。`stop` 停止记录并保留数据，重新 `start` 或 `clear` 清除记录。`detail` 提供请求头、最多 8192 字符的请求体预览、响应头和可用的发起栈。请求完成后，`body` 从 Chromium 缓存按需读取，单次最多 32768 字符，按 `offset` 续读。二进制按 `base64Encoded` 判断，过大或已淘汰的响应可能不可读。
+- 源码工具可用 `list` 列脚本，`filter` 按 URL 片段筛选。`search` 区分大小写，按匹配行返回首个命中位置，每次最多扫描 40 个脚本。全局搜索的 `offset` 按脚本计，指定 `scriptId` 时按匹配行计。按 `nextOffset` 翻页，如有 `moreInScript`，可用其中的参数继续查该脚本。`read` 从指定行列读取，最多 32768 字符。行列号从 1 开始，内联脚本使用文档行列号。
+- 行断点可传 `condition`，换页后需重新定位。`xhr` 传 `url` 片段可在对应 Fetch/XHR 请求前暂停。`remove` 传 `breakpointId` 移除断点。`pause` 主动暂停，`stepInto`、`stepOver`、`stepOut` 分别为单步进入、跳过、跳出。暂停和单步是异步操作，用 `status` 确认新位置。调用帧和作用域从 0 开始，变量仅返回预览。列表分页 `offset` 从 0 开始，`limit` 默认 20，上限 100。
+- 常见敏感头和 URL 敏感参数会遮蔽，正文、日志、变量及帧可能含隐私。调试数据仅保存在当前任务内存，`close`、用户接管、任务结束或会话释放时清理并恢复执行。手动打开 DevTools 可能使调试器脱离，需要重新开始。
+
+### 从请求与事件定位压缩脚本
+
+`browser_network` 开始采集时可传 `asyncStacks:true`，启用调试器并记录可用的异步调用链。请求详情的 `initiator` 含函数名、脚本位置和异步深度。暂停状态的 `asyncFrames` 是异步来源，只有当前同步栈可查变量。CSS 选择器可以查询首个匹配元素上直接注册的事件，事件委托场景还需检查父元素。
+
+```text
+browser_network  {"space":"s1","op":"start","asyncStacks":true}
+browser_debugger {"space":"s1","op":"listeners","selector":"#search"}
+browser_source   {"space":"s1","op":"read","requestId":"123.1","frame":0,"formatted":true}
+browser_source   {"space":"s1","op":"search","scriptId":"7","query":"fetch","formatted":true}
+browser_debugger {"space":"s1","op":"set","scriptId":"7","line":3,"column":17,"formatted":true}
+```
+
+先触发请求再传 `requestId`，`frame` 对应 `initiator` 数组下标。格式化读取和搜索以脚本内第 1 行、第 1 列为起点。设置断点时保持相同的 `formatted` 参数，以返回的位置为准。调试器保留最近一个脚本的格式化映射，其他脚本仍显示原始行列。格式化只插入空白，不加载 Source Map。脚本超过 2097152 个字符或词法解析失败时，请使用原始位置。
+
+## JS 脚本录制和参数化复用
+
+`browser_script` 和网页操作共用 `space`。以下示例在页面内筛选链接，保存后可更换关键词再次运行。将 ID 换为实际返回值。
+
+```text
+browser_script {"space":"s1","op":"execute","code":"return [...document.links].map(a => a.textContent.trim()).filter(t => t.includes(params.keyword)).slice(0, 10)","params":{"keyword":"产品"},"verify":"result.length > 0 && result.every(t => t.includes(params.keyword))"}
+browser_script {"space":"s1","op":"save","title":"按关键词找链接"}
+browser_script {"space":"s1","op":"list"}
+browser_script {"space":"s1","op":"get","id":"录制 ID"}
+browser_script {"space":"s1","op":"run","id":"录制 ID","params":{"keyword":"文档"}}
+```
+
+- `execute` 接收异步函数体，可使用 `await` 和 `return`。参数必须为 JSON 对象，结果应可序列化。参数和结果各限 65536 个字符。页面发生异步变化时，在代码中等待目标状态再返回。
+- `verify` 为可选 JS 表达式，可读取 `params`、`result` 和页面 DOM。严格返回 `true` 才通过。失败会返回 `success:false`、`verified:false` 和实际结果。不传条件时 `verified:null`，仅表示未校验。校验不会撤销已发出的操作。超时或接管后要先核对页面，不要直接重试。
+- `save` 只保存最近一次成功的 `execute`，不会重新执行。每次保存为独立的 JS 录制，同一草稿同名重复保存返回原 ID。脚本源码、校验表达式和参数名会保存，参数值、调用结果与页面快照不写入录制。请勿在代码中硬编码凭据。
+- `list`、`get` 和 `run` 仅适用于当前同源且已启用的脚本。回放时须传齐原有参数名。用户接管或任务结束会清空临时草稿，已保存录制仍可使用。先释放 MCP 控制，再从「录制 → 管理中心」打开 JS 录制，核对代码、选择同源标签并输入 JSON 执行。脚本不支持录制链接分享和导入。
+- 对比操作前后页面时，先 `snapshot`，执行网页操作，等页面稳定后 `diff`。返回最多 80 项元素数量变化，正数为增加，负数为减少。仅采样前 500 个有布局的元素、ID 和首个直接文本节点，不含表单值，不比较顺序和样式。
 
 运行 `pnpm test:node` 检查协议与控制权。运行 `pnpm exec electron "scripts/mcp-electron.ts"` 在隔离的本地 HTML 页面验证两种标签宿主的输入和轨迹清理。

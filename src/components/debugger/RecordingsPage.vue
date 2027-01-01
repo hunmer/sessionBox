@@ -137,10 +137,10 @@ function editRecording(id: string) {
         </div>
         <h2 class="truncate font-medium" :class="{ 'text-muted-foreground': !item.enabled }" :title="item.name">{{ item.name }}</h2>
         <footer class="flex items-center justify-between">
-          <span class="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">{{ item.kind === 'web-workflow' ? '填表' : item.stepCount + ' 步' }}</span>
+          <span class="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">{{ item.kind === 'web-script' ? 'JS' : item.kind === 'web-workflow' ? '填表' : item.stepCount + ' 步' }}</span>
           <div class="flex opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-            <Button variant="ghost" size="icon" class="size-8" title="分享录制，复制链接" aria-label="分享录制" :disabled="busy.has(item.id)" @click="shareRecording(item.id)"><Share2 class="size-4" /></Button>
-            <Button variant="ghost" size="icon" class="size-8" title="编辑录制" aria-label="编辑录制" :disabled="busy.has(item.id)" @click="editRecording(item.id)"><Pencil class="size-4" /></Button>
+            <Button v-if="item.kind !== 'web-script'" variant="ghost" size="icon" class="size-8" title="分享录制，复制链接" aria-label="分享录制" :disabled="busy.has(item.id)" @click="shareRecording(item.id)"><Share2 class="size-4" /></Button>
+            <Button variant="ghost" size="icon" class="size-8" :title="item.kind === 'web-script' ? '打开脚本' : '编辑录制'" :aria-label="item.kind === 'web-script' ? '打开脚本' : '编辑录制'" :disabled="busy.has(item.id)" @click="editRecording(item.id)"><Pencil class="size-4" /></Button>
             <Button variant="ghost" size="icon" class="size-8 hover:text-destructive" title="删除录制" aria-label="删除录制" :disabled="busy.has(item.id)" @click="deleteDialog?.requestDelete(item)"><Trash2 class="size-4" /></Button>
           </div>
         </footer>

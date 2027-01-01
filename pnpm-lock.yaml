@@ -38,6 +38,9 @@ importers:
       '@vueuse/core':
         specifier: ^12.8.2
         version: 12.8.2(typescript@5.7.3)
+      acorn:
+        specifier: 8.16.0
+        version: 8.16.0
       adm-zip:
         specifier: ^0.5.17
         version: 0.5.17

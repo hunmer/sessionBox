@@ -9,6 +9,7 @@ import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import * as acorn from 'acorn'
 import * as zod from 'zod'
 import { load } from '../../../scripts/contracts/load.mjs'
 
@@ -38,6 +39,15 @@ async function fixture(t, legacy = false, userData) {
     }
   }
   deps['../workflow-draft'] = load(base + 'workflow-draft.ts', { ...deps, 'node:crypto': { randomUUID } })
+  const script = load('electron/services/script-recording.ts', {
+    'node:crypto': { randomUUID }, 'node:fs/promises': { mkdir, writeFile, readFile, readdir }, 'node:path': { join },
+    './recording-links': { getActionPresetDir: () => join(userData, 'action-presets') }
+  })
+  deps['./script'] = load(base + 'tools/script.ts', { ...deps, '../../script-recording': script })
+  const session = load(base + 'debug-session.ts', {
+    './network-capture': load(base + 'network-capture.ts'), './format-script': load(base + 'format-script.ts', { acorn })
+  })
+  deps['./debug'] = load(base + 'tools/debug.ts', { ...deps, '../debug-session': session })
   const page = load(base + 'page-actions.ts', { zod })
   const tools = load(base + 'tools/index.ts', {
     ...Object.fromEntries(['tab', 'query', 'window', 'cdp', 'browser'].map(name => [
@@ -417,15 +427,18 @@ test('鼠标选项校验失败不创建任务或工作区', async t => {
   assert.equal(store.listWorkspaces().length, 1)
 })
 
-test('精简入口只传两个工具定义，动作批量执行且只读一次，图片按需走 MCP image', async t => {
+test('精简入口发布两个页面工具、三个调试工具和脚本工具，动作批量执行且只读一次，图片按需走 MCP image', async t => {
   const { schema, call, reads, actions, spaces } = await fixture(t)
   const legacy = await fixture(t, true)
   const old = legacy.schema.filter(tool => !tool.name.startsWith('browser_'))
-  assert.equal(schema.length, 2)
+  assert.deepEqual(schema.map(tool => tool.name), ['browser_space', 'browser_page', 'browser_network', 'browser_source', 'browser_debugger', 'browser_script'])
+  const core = schema.slice(0, 2)
+  assert.equal(core.length, 2)
   assert.equal(old.length, 25)
-  const sizes = [old, schema].map(data => Buffer.byteLength(JSON.stringify(data)))
-  t.diagnostic('tools/list 旧工具与精简工具字节数 ' + sizes.join(' → '))
+  const sizes = [old, core, schema].map(data => Buffer.byteLength(JSON.stringify(data)))
+  t.diagnostic('tools/list 旧工具、页面工具与含调试工具字节数 ' + sizes.join(' → '))
   assert.ok(sizes[1] < sizes[0] / 2)
+  assert.ok(sizes[2] < sizes[0])
   const created = await call('browser_space', create)
   assert.match(created.content[0].text, /s1/)
   const batch = [{ op: 'fill', ref: '@1.0', text: 'example' }, { op: 'press', key: 'Enter' }]
@@ -555,4 +568,226 @@ test('旧 SSE 工具也遵守任务控制权', async t => {
   const result = await call('navigate_tab', { tabId: 't1', url: 'https://example.test/' })
   assert.match(result.content[0].text, /Protected/)
   assert.deepEqual(actions, [])
+})
+
+async function debugFixture(t) {
+  const fixtureData = await fixture(t)
+  const { wc, call } = fixtureData
+  const commands = []
+  let attached = false
+  const debug = wc.debugger = Object.assign(new EventEmitter(), {
+    isAttached: () => attached,
+    attach: () => { attached = true },
+    detach: () => { attached = false; debug.emit('detach', {}, 'closed') },
+    async sendCommand(method, params) {
+      commands.push([method, params])
+      if (method === 'Network.getResponseBody') return { body: 'answer', base64Encoded: false }
+      if (method === 'Debugger.enable') emit('Debugger.scriptParsed', {
+        scriptId: '7', url: 'https://example.test/app.js', startLine: 0, startColumn: 0, endLine: 2
+      })
+      if (method === 'Debugger.searchInContent') return { result: [{ lineNumber: 1, lineContent: '  submit()' }] }
+      if (method === 'Debugger.getScriptSource') return { scriptSource: 'first\n  submit()\nlast' }
+      if (method === 'Debugger.setBreakpoint') return { breakpointId: 'bp1', actualLocation: params.location }
+      if (method === 'Runtime.getProperties') return { result: [{ name: 'count', value: { value: 42 } }] }
+      if (['Debugger.stepInto', 'Debugger.stepOver', 'Debugger.stepOut', 'Debugger.resume'].includes(method)) {
+        if (method !== 'Debugger.stepOver') emit('Debugger.resumed', {})
+      }
+      return {}
+    }
+  })
+  const emit = (method, params) => debug.emit('message', {}, method, params)
+  await call('browser_space', create)
+  const tool = async (name, op, args = {}) => {
+    const result = await call('browser_' + name, { space: 's1', op, ...args })
+    assert.ok(!result.isError, result.content[0].text)
+    return JSON.parse(result.content[0].text)
+  }
+  return { ...fixtureData, commands, debug, emit, tool }
+}
+
+test('网络捕获按空间隔离，按需取响应，过滤敏感头并记录控制台及 WebSocket', async t => {
+  const { tool, emit, commands, ctx, call, debug, spaces } = await debugFixture(t)
+  await tool('network', 'start')
+  emit('Network.requestWillBeSent', { requestId: '1', type: 'Fetch', request: {
+    method: 'POST', url: 'https://example.test/find?token=private', headers: { Cookie: 'private', Authorization: 'private', Accept: 'text/plain' }, postData: 'test'
+  }, initiator: { stack: { callFrames: [{ scriptId: '7', lineNumber: 1, columnNumber: 2 }] } } })
+  emit('Network.responseReceived', { requestId: '1', response: { status: 200, headers: { 'Set-Cookie': 'private' } } })
+  emit('Network.loadingFinished', { requestId: '1' })
+  emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'hello' }] })
+  emit('Network.webSocketCreated', { requestId: '2', url: 'wss://example.test/feed' })
+  emit('Network.webSocketFrameReceived', { requestId: '2', response: { opcode: 1, payloadData: 'message' } })
+  const list = await tool('network', 'list', { filter: 'find' })
+  assert.equal(list.items[0].status, 200)
+  const detail = await tool('network', 'detail', { requestId: '1' })
+  assert.equal(detail.postData, 'test')
+  assert.equal(detail.initiator[0].line, 2)
+  assert.doesNotMatch(JSON.stringify([list, detail]), /private/)
+  assert.equal(commands.some(([name]) => name === 'Network.getResponseBody'), false)
+  assert.equal((await tool('network', 'body', { requestId: '1' })).body, 'answer')
+  assert.match(JSON.stringify(await tool('network', 'console')), /hello/)
+  assert.match(JSON.stringify(await tool('network', 'websocket')), /message/)
+  ctx.sessionId = 'other'
+  assert.ok((await call('browser_network', { space: 's1', op: 'list' })).isError)
+  ctx.sessionId = 'test'
+  await tool('network', 'stop')
+  emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'late' }] })
+  assert.doesNotMatch(JSON.stringify(await tool('network', 'console')), /late/)
+  spaces.disconnect('test')
+  assert.equal(debug.listenerCount('message'), 0)
+  assert.equal(debug.isAttached(), false)
+})
+
+test('源码搜索、断点、调用栈、局部变量和单步，暂停及时打断页面等待，接管清理', async t => {
+  const { tool, emit, commands, wc, call, debug, spaces } = await debugFixture(t)
+  const search = await tool('source', 'search', { query: 'submit' })
+  assert.equal(search.items[0].line, 2)
+  assert.equal(search.items[0].column, 3)
+  assert.equal((await tool('source', 'read', { scriptId: '7', line: 2, limit: 1 })).source, '  submit()')
+  await tool('debugger', 'set', { scriptId: '7', line: 2, column: 3, condition: 'count > 0' })
+  assert.deepEqual(commands.at(-1)[1], { location: { scriptId: '7', lineNumber: 1, columnNumber: 2 }, condition: 'count > 0' })
+  const pause = () => emit('Debugger.paused', { reason: 'other', hitBreakpoints: ['bp1'], callFrames: [
+    { functionName: 'submit', location: { scriptId: '7', lineNumber: 1, columnNumber: 2 },
+      scopeChain: [{ type: 'local', object: { objectId: 'obj' } }] }
+  ] })
+  wc.executeJavaScriptInIsolatedWorld = async () => { pause(); return new Promise(() => {}) }
+  const page = await call('browser_page', { space: 's1', view: 'image' })
+  assert.match(page.content[0].text, /paused/)
+  assert.equal((await tool('debugger', 'status')).frames[0].line, 2)
+  assert.equal((await tool('debugger', 'variables')).items[0].value, 42)
+  for (const op of ['stepInto', 'stepOver', 'stepOut', 'resume']) {
+    assert.equal((await tool('debugger', op)).paused, false)
+    assert.equal(commands.at(-1)[0], 'Debugger.' + op)
+    pause()
+  }
+  spaces.control('workspace', 'takeover')
+  assert.equal(debug.listenerCount('message'), 0)
+  assert.ok(commands.some(([method]) => method === 'Debugger.removeBreakpoint'))
+  assert.equal(commands.at(-1)[0] === 'Debugger.resume' || commands.some(([name]) => name === 'Debugger.disable'), true)
+  assert.ok((await call('browser_debugger', { op: 'status', space: 's1' })).isError)
+})
+
+test('页面跳转清掉旧脚本和行断点，调试器脱离后不复用缓存，不断开已有 UA 调试器', async t => {
+  const { tool, emit, debug, call, spaces } = await debugFixture(t)
+  debug.attach()
+  await tool('source', 'list')
+  await tool('debugger', 'set', { scriptId: '7', line: 2 })
+  emit('Runtime.executionContextsCleared', {})
+  assert.equal((await tool('source', 'list')).total, 0)
+  assert.deepEqual((await tool('debugger', 'status')).breakpoints, [])
+  assert.ok((await call('browser_source', { space: 's1', op: 'read', scriptId: '7' })).isError)
+  await tool('network', 'start')
+  emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: 'old' }] })
+  debug.detach()
+  assert.equal(debug.listenerCount('message'), 0)
+  debug.attach()
+  assert.equal((await tool('network', 'console')).total, 0)
+  spaces.disconnect('test')
+  assert.equal(debug.isAttached(), true)
+  assert.equal(debug.listenerCount('message'), 0)
+})
+
+test('网页脚本仅保存通过校验的版本，复用 recording，参数按数据传入并限制同源', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sessionbox-js-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { wc, call, spaces } = await fixture(t, false, dir)
+  await call('browser_space', create)
+  let count = 0
+  wc.executeJavaScript = async code => {
+    count++
+    return new Function('location', 'return ' + code)(new URL(wc.getURL()))
+  }
+  const script = (op, options = {}) => call('browser_script', { space: 's1', op, ...options })
+  const ok = async (op, options) => {
+    const res = await script(op, options)
+    assert.ok(!res.isError, res.content[0].text)
+    return JSON.parse(res.content[0].text)
+  }
+  const code = 'return await Promise.resolve({value:params.q, n:params.n+1})'
+  const verify = 'result.n === 3'
+  const q = 'secret"); throw Error("bad")//'
+  assert.equal((await ok('execute', { code, verify, params: { q, n: 2 } })).verified, true)
+  const { id } = await ok('save', { title: '查询' })
+  assert.equal(count, 1)
+  assert.equal((await ok('save', { title: '查询' })).id, id)
+  const path = join(dir, 'action-presets', id + '.json')
+  const raw = await readFile(path, 'utf8')
+  assert.doesNotMatch(raw, /secret|hidden|token=/)
+  const item = JSON.parse(raw)
+  assert.equal(item.kind, 'web-script')
+  assert.equal((await ok('list')).items[0].id, id)
+  assert.equal((await ok('get', { id })).code, code)
+  assert.deepEqual((await ok('run', { id, params: { q: 'again', n: 2 } })).result, { value: 'again', n: 3 })
+  assert.ok((await script('run', { id, params: { n: 2 } })).isError)
+  assert.ok((await script('get', { id: '../test' })).isError)
+  assert.equal((await ok('execute', { code, verify, params: { q, n: 4 } })).verified, false)
+  assert.ok((await script('save', { title: '失败版本' })).isError)
+  wc.getURL = () => 'https://other.test/'
+  assert.ok((await script('run', { id, params: { q, n: 2 } })).isError)
+  assert.equal((await ok('list')).items.length, 0)
+  wc.getURL = () => 'https://example.test/'
+  await writeFile(path, JSON.stringify({ ...item, enabled: false }))
+  assert.ok((await script('run', { id, params: { q, n: 2 } })).isError)
+  spaces.control('workspace', 'takeover')
+  assert.ok((await script('execute', { code })).isError)
+  assert.equal(count, 3)
+})
+
+test('格式化脚本可搜索并映射断点，事件监听器和异步请求关联源码', async t => {
+  const { tool, emit, commands, debug } = await debugFixture(t)
+  const raw = 'function go(){const s="a;b";submit(s);}'
+  const send = debug.sendCommand.bind(debug)
+  debug.sendCommand = async (name, params) => {
+    if (name === 'Debugger.getScriptSource') return { scriptSource: raw }
+    if (name === 'DOM.getDocument') return { root: { nodeId: 1 } }
+    if (name === 'DOM.querySelector') return { nodeId: 2 }
+    if (name === 'DOM.resolveNode') return { object: { objectId: 'node' } }
+    if (name === 'DOMDebugger.getEventListeners') return { listeners: [{ type: 'click', scriptId: '7', lineNumber: 0, columnNumber: 9 }] }
+    return send(name, params)
+  }
+  await tool('network', 'start')
+  const scriptId = '7'
+  const list = await tool('debugger', 'listeners', { selector: '#go' })
+  assert.equal(list.items[0].type, 'click')
+  assert.equal(list.items[0].column, 10)
+  assert.ok(commands.some(([name]) => name === 'Runtime.releaseObjectGroup'))
+  const columnNumber = raw.indexOf('submit')
+  const frame = { scriptId, lineNumber: 0, columnNumber, functionName: 'go', url: 'https://example.test/app.js' }
+  emit('Network.requestWillBeSent', { requestId: '3', request: { url: 'https://example.test/find' },
+    initiator: { stack: { callFrames: [frame], parent: { description: 'timer', callFrames: [frame] } } } })
+  const detail = await tool('network', 'detail', { requestId: '3' })
+  assert.equal(detail.initiator[1].name, 'go')
+  const located = await tool('source', 'read', { requestId: '3', formatted: true })
+  const hit = (await tool('source', 'search', { scriptId, formatted: true, query: 'submit' })).items[0]
+  assert.equal(located.line, hit.line)
+  assert.match(located.source, /submit/)
+  assert.ok(hit.line > 1)
+  assert.match((await tool('source', 'read', { scriptId, formatted: true })).source, /"a;b"/)
+  await tool('debugger', 'set', { scriptId, formatted: true, line: hit.line, column: hit.column })
+  assert.deepEqual(commands.at(-1)[1].location, { scriptId, lineNumber: 0, columnNumber })
+  emit('Debugger.paused', { callFrames: [{ location: frame, scopeChain: [] }], asyncStackTrace: { callFrames: [frame] } })
+  const state = await tool('debugger', 'status')
+  assert.equal(state.frames[0].formatted.line, hit.line)
+  assert.equal(state.asyncFrames[0].name, 'go')
+})
+
+test('DOM 对比仅在同一站点和控制周期内有效，未给校验条件时明确返回未校验', async t => {
+  const { wc, call, spaces } = await fixture(t)
+  await call('browser_space', create)
+  const script = (op, options = {}) => call('browser_script', { space: 's1', op, ...options })
+  wc.executeJavaScript = code => new Function('location', 'return ' + code)(new URL(wc.getURL()))
+  const result = JSON.parse((await script('execute', { code: 'return 0' })).content[0].text)
+  assert.equal(result.result, 0)
+  assert.equal(result.success, true)
+  assert.equal(result.verified, null)
+  wc.executeJavaScriptInIsolatedWorld = async () => ['p old', 'button']
+  await script('snapshot')
+  wc.executeJavaScriptInIsolatedWorld = async () => ['p new', 'button', 'button']
+  assert.deepEqual(JSON.parse((await script('diff')).content[0].text).changes,
+    [{ element: 'p old', delta: -1 }, { element: 'button', delta: 1 }, { element: 'p new', delta: 1 }])
+  wc.getURL = () => 'https://elsewhere.test'
+  assert.ok((await script('diff')).isError)
+  spaces.control('workspace', 'takeover')
+  spaces.control('workspace', 'resume')
+  wc.getURL = () => 'https://example.test'
+  assert.ok((await script('diff')).isError)
 })

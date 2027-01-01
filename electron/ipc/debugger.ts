@@ -1,3 +1,4 @@
+import { playScriptRecording } from '../services/script-recording'
 import { getActionPresetDir, parseRecordingLink, portablePreset, confirmRecordingImport, resolveRecordingImport } from '../services/recording-links'
 import { clipboard, ipcMain, dialog, screen, webContents } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
@@ -307,10 +308,19 @@ export function registerDebuggerIpcHandlers(): void {
     }
   })
 
+  ipcMain.handle('debugger:run-script-recording', (event, tabId: string, id: string, params: Record<string, unknown>) => {
+    const win = webviewManager.getMainWindow()
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
+      return { success: false, error: '只能从 SessionBox 录制面板运行脚本' }
+    }
+    return playScriptRecording({ store, bookmarkStore, webviewManager, mainWindow: win }, tabId, id, params)
+  })
+
   ipcMain.handle('debugger:play-action-run', async (_e, targetWcId: number, run: ActionRun, options?: { pauseOnError?: boolean; retryCount?: number; retryDelayMs?: number }) => {
     const targetWc = webContents.fromId(targetWcId)
     if (!targetWc || targetWc.isDestroyed()) return { success: false, error: '目标 WebContents 不存在或已销毁' }
     if (!run || !Array.isArray(run.steps)) return { success: false, error: 'ActionRun 无效' }
+    if ('kind' in run && run.kind === 'web-script') return { success: false, error: '请从脚本录制面板运行' }
     if ('kind' in run && run.kind === 'web-workflow') {
       return { success: false, error: '请从流程表单填写参数后执行' }
     }
@@ -438,6 +448,9 @@ export function registerDebuggerIpcHandlers(): void {
     const filePath = join(getActionPresetDir(), `${id}.json`)
     try {
       const parsed = JSON.parse(await readFile(filePath, 'utf-8'))
+      if (parsed.kind === 'web-script' && (patch?.steps || patch?.initialUrl !== undefined)) {
+        return { success: false, error: '请验证后另存 JS 脚本' }
+      }
       if (typeof patch?.enabled === 'boolean') parsed.enabled = patch.enabled
       if (patch?.name !== undefined) parsed.name = String(patch.name).trim() || parsed.name
       if (Array.isArray(patch?.steps)) {
@@ -480,6 +493,7 @@ export function registerDebuggerIpcHandlers(): void {
         endedAt: Number(parsed.updatedAt || parsed.createdAt || Date.now()),
         initialUrl: parsed.initialUrl || parsed.steps[0]?.url || '',
         steps: parsed.steps,
+        ...(parsed.kind === 'web-script' ? { kind: parsed.kind } : {}),
         ...(parsed.kind === 'web-workflow' ? { kind: parsed.kind, fields: parsed.fields } : {})
       }
       return {

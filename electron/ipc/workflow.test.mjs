@@ -63,7 +63,11 @@ function fixture() {
     '../services/mcp/page-actions': { clearPointer: () => {} }
   }
   const recordingLinks = load('electron/services/recording-links.ts', deps)
-  load('electron/ipc/debugger.ts', { ...deps, '../services/recording-links': recordingLinks }).registerDebuggerIpcHandlers()
+  const script = load('electron/services/script-recording.ts', {
+    ...deps, './recording-links': recordingLinks, './mcp/spaces': { agentSpaces },
+    'node:fs/promises': deps['fs/promises'], 'node:path': deps.path
+  })
+  load('electron/ipc/debugger.ts', { ...deps, '../services/script-recording': script, '../services/recording-links': recordingLinks }).registerDebuggerIpcHandlers()
   const api = load('preload/namespaces/debugger.ts', { electron }).createDebuggerApi()
   const run = (title = '测试', token) => api.runWorkflow(17, 'sample', { file: { selectedPath: '/tmp/test.mp4' }, title }, false, token)
   return { event, run, calls, agentSpaces, wc, api, preset, clipboard, imported, recordingLinks, electron, win }
@@ -232,4 +236,25 @@ test('粘贴导入关闭预览后不写入', async () => {
   })
   assert.equal((await api.importActionPreset()).cancelled, true)
   assert.equal(imported.size, 0)
+})
+
+test('JS 录制沿用录制列表，主窗口只能按已保存 ID 同源回放，禁止链接导入和直接覆盖代码', async () => {
+  const { event, api, preset, wc, agentSpaces, recordingLinks } = fixture()
+  const id = randomUUID()
+  Object.assign(preset, {
+    id, kind: 'web-script', initialUrl: 'https://forms.example.test',
+    steps: [{ id: 's1', type: 'script', payload: { keys: ['q'], code: 'return params.q', verify: 'result === 42' } }]
+  })
+  wc.executeJavaScript = async code => new Function('location', 'return ' + code)(new URL(wc.getURL()))
+  assert.throws(() => recordingLinks.portablePreset(preset))
+  assert.equal((await api.loadActionPreset(id)).run.kind, 'web-script')
+  assert.equal((await api.updateActionPreset(id, { steps: [] })).success, false)
+  assert.equal((await api.runScriptRecording('tab', id, { q: 42 })).result, 42)
+  assert.equal((await api.runScriptRecording('tab', id, { q: 43 })).success, false)
+  assert.equal(agentSpaces.list().length, 0)
+  preset.enabled = false
+  assert.equal((await api.runScriptRecording('tab', id, { q: 42 })).success, false)
+  preset.enabled = true
+  event.senderFrame = {}
+  assert.equal((await api.runScriptRecording('tab', id, { q: 42 })).success, false)
 })

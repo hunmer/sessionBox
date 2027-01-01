@@ -1,0 +1,10 @@
+{
+  "id": "sessionbox.douyin-creator-api",
+  "name": "抖音创作者 API",
+  "version": "0.1.0",
+  "description": "读取已登录标签页的账号、作品、粉丝与流量分析数据，导出复盘 JSON。",
+  "author": { "name": "SessionBox" },
+  "tags": ["抖音", "API", "数据分析"],
+  "hasView": false,
+  "defaultBehavior": { "type": "browserWindow", "url": "http://127.0.0.1:19208/" }
+}

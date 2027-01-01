@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import BrowserViewPicker from '@/components/chat/BrowserViewPicker.vue'
+import ScriptRecording from './ScriptRecording.vue'
 import WebWorkflowForm from './WebWorkflowForm.vue'
 import type { WorkflowPreset } from '../../../shared/workflow'
 import { useChatUIStore } from '@/stores/chat-ui'
@@ -59,6 +60,7 @@ const targetTab = computed(() => tabs.value.find(tab => tab.tabId === targetTabI
 const targetWcId = computed(() => targetTab.value?.webContentsId || 0)
 const selectedDisabled = computed(() => recordings.value.some(item => item.id === selectedPresetId.value && !item.enabled))
 const selectedPreset = computed(() => recordings.value.find(item => item.id === selectedPresetId.value) || null)
+const scriptPreset = ref<{ id: string; origin: string; code: string; keys: string[]; verify?: string } | null>(null)
 const workflow = ref<WorkflowPreset | null>(null)
 const recordedTypes = computed(() => [...new Set(recordedSteps.value.map(step => step.type))])
 const filteredRecordedSteps = computed(() => recordedTypeFilters.value.length === 0
@@ -113,6 +115,19 @@ async function switchPreset(value: unknown, editSteps = false) {
   if (!loaded?.success) return toast.error(loaded?.error || '读取录制预设失败')
   const run = loaded.run as ActionRun | undefined
   if (!run || !Array.isArray(run.steps)) return toast.error('录制预设内容无效')
+  if (loaded.run.kind === 'web-script') {
+    const payload = run.steps[0]?.payload
+    if (typeof payload?.code !== 'string' || !Array.isArray(payload.keys)) return toast.error('脚本录制无效')
+    selectedPresetId.value = id
+    workflow.value = null
+    editingWorkflow.value = false
+    editorSteps.value = []
+    currentRun.value = null
+    scriptPreset.value = { id, origin: run.initialUrl, code: payload.code, keys: payload.keys,
+      verify: typeof payload.verify === 'string' ? payload.verify : undefined }
+    return
+  }
+  scriptPreset.value = null
   const form = 'kind' in run ? loaded.run as WorkflowPreset : null
   if (form && (form.kind !== 'web-workflow' || !Array.isArray(form.fields))) return toast.error('流程表单无效')
   selectedPresetId.value = id
@@ -252,7 +267,8 @@ function addSelectedToEditor() {
     .filter(step => selected.has(step.id))
     .map(step => ({ ...cloneStep(step), id: newStepId(step.id) }))
   if (!additions.length) return toast.error('请先选择要添加的步骤')
-  if (workflow.value) {
+  if (workflow.value || scriptPreset.value) {
+    scriptPreset.value = null
     selectedPresetId.value = ''
     workflow.value = null
   }
@@ -395,7 +411,7 @@ onBeforeUnmount(() => {
     <Tabs v-model="activeMode" class="flex min-h-0 flex-1 flex-col">
       <TabsList class="mx-3 mt-3 grid h-8 shrink-0 grid-cols-2 p-0.5">
         <TabsTrigger value="record" class="text-xs">录制</TabsTrigger>
-        <TabsTrigger value="edit" class="gap-1 text-xs">编辑<Badge variant="secondary" class="h-4 px-1 text-[9px]">{{ workflow ? '表单' : editorSteps.length }}</Badge></TabsTrigger>
+        <TabsTrigger value="edit" class="gap-1 text-xs">编辑<Badge variant="secondary" class="h-4 px-1 text-[9px]">{{ scriptPreset ? 'JS' : workflow ? '表单' : editorSteps.length }}</Badge></TabsTrigger>
       </TabsList>
 
       <TabsContent value="record" class="mt-2 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden">
@@ -472,14 +488,15 @@ onBeforeUnmount(() => {
               <SelectItem v-for="item in presets" :key="item.id" :value="item.id" class="gap-2 text-xs">
                 <img v-if="presetFavicon(item)" :src="presetFavicon(item)" class="size-3.5 shrink-0 rounded-sm object-contain" @error="failedFaviconIds.add(item.id)">
                 <Globe v-else class="size-3.5 shrink-0 opacity-50" />
-                <span class="truncate">{{ item.name }}（{{ item.kind === 'web-workflow' ? '填表' : (item.stepCount ?? 0) + ' 步' }}）</span>
+                <span class="truncate">{{ item.name }}（{{ item.kind === 'web-script' ? 'JS' : item.kind === 'web-workflow' ? '填表' : (item.stepCount ?? 0) + ' 步' }}）</span>
               </SelectItem>
             </SelectContent>
           </Select>
           <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" title="刷新预设列表" @click="refreshPresets"><RefreshCw class="h-4 w-4" /></Button>
         </div>
 
-        <WebWorkflowForm v-if="workflow" :key="selectedPresetId" :tabs="tabs" :workflow="workflow" />
+        <ScriptRecording v-if="scriptPreset" :key="scriptPreset.id" :script="scriptPreset" :disabled="selectedDisabled" />
+        <WebWorkflowForm v-else-if="workflow" :key="selectedPresetId" :tabs="tabs" :workflow="workflow" />
         <ScrollArea v-else class="min-h-0 flex-1">
           <div class="p-3">
             <div v-if="!editorSteps.length" class="flex h-40 items-center justify-center border border-dashed px-5 text-center text-xs text-muted-foreground">在“录制”中选择步骤并添加到这里</div>
@@ -502,7 +519,7 @@ onBeforeUnmount(() => {
           </div>
         </ScrollArea>
 
-        <footer v-if="!workflow" class="shrink-0 space-y-2 border-t p-3">
+        <footer v-if="!workflow && !scriptPreset" class="shrink-0 space-y-2 border-t p-3">
           <div class="flex gap-2">
             <Button variant="outline" class="min-w-0 flex-1" :disabled="!editorSteps.length" @click="openSaveDialog"><Save class="h-4 w-4" />保存方案</Button>
             <Button class="min-w-0 flex-1" :disabled="editingWorkflow || selectedDisabled || !editorSteps.length || !targetWcId" @click="playRun"><Play class="h-4 w-4" />执行方案</Button>

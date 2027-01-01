@@ -10,7 +10,7 @@ const DEFAULT_PORT = 9527
 class McpServerService {
   private listener?: McpListener
   private starting?: Promise<void>
-  private toolCount = 2
+  private toolCount = 6
 
   async start(): Promise<void> {
     if (this.listener) return

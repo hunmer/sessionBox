@@ -43,7 +43,7 @@ async function main() {
     return
   }
   if (sid && tool === 'close') return request(sid)
-  if (!sid || !['browser_space', 'browser_page'].includes(tool) || !json) {
+  if (!sid || !['browser_space', 'browser_page', 'browser_network', 'browser_source', 'browser_debugger', 'browser_script'].includes(tool) || !json) {
     throw Error('用法为 open 或 <会话 ID> close 或 <会话 ID> <工具名> <JSON 参数>')
   }
   let args

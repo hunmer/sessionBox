@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>抖音创作者 API · SessionBox</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f8;color:#192238;font:14px/1.55 system-ui,"PingFang SC",sans-serif}
+header,.row,nav,footer{display:flex;align-items:center;gap:10px}header{height:68px;background:white;padding:0 4%;border-bottom:1px solid #e2e6eb}
+.logo{border-radius:11px;padding:6px 9px;background:#192238;color:#fff;font:bold 17px monospace;letter-spacing:-1px}
+h1{font-size:17px;margin:0}h2{font-size:15px;margin:0}small,.muted,label{color:#606c81;font-size:13px}
+#health{margin-left:auto;border-radius:20px;padding:5px 12px;background:#e6f7f2;color:#127361;font-size:12px}
+main{display:grid;grid-template-columns:312px minmax(0,1fr);margin:30px auto;gap:20px;width:92%;max-width:1280px}
+aside,article{background:white;border:1px solid #dfe4eb;border-radius:16px;box-shadow:0 3px 12px #2c395304;overflow:hidden}
+aside{padding:22px}aside h2{margin-bottom:16px}label{display:block;margin:13px 0 0}input,select,button{font:inherit;color:inherit;border:1px solid #d8dee8;background:white;padding:9px 11px;border-radius:8px}
+input,select{display:block;margin-top:5px;width:100%;color:#192238;min-width:0}button{cursor:pointer;white-space:nowrap;font-weight:500;font-size:13px}button:hover{background:#f1f5fa}button:disabled{opacity:.45;cursor:default}
+.row>*{flex:1;min-width:0}.row button{flex:none}#run{background:#135edc;color:white;font-size:14px;border:0;width:100%;padding:12px;margin:22px 0 12px}
+#run:hover{background:#1253c3}hr{margin:19px 0;border:0;border-top:1px solid #e8ebf0}article{display:flex;flex-direction:column;min-height:510px}
+nav,footer{padding:17px 21px;flex-wrap:wrap}nav{border-bottom:1px solid #e8ebf0}nav h2{margin-right:auto}
+#method{color:#006855;background:#e6f7f2;font:600 12px monospace;padding:4px 7px;border-radius:5px}
+#route{overflow-wrap:anywhere;font:13px/1.6 monospace;color:#3c4962}.path{display:flex;align-items:baseline;gap:10px;padding:16px 21px}
+pre{margin:0;background:#151e2e;color:#d7e9ff;line-height:1.65;padding:21px;overflow:auto;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;flex:1;height:58vh;max-height:68vh}
+footer{justify-content:space-between;font-size:13px}#state{overflow-wrap:anywhere}.error{color:#bf2742}
+[hidden]{display:none!important}@media(max-width:800px){main{grid-template-columns:1fr;margin-top:16px}header small{display:none}article{min-height:420px}}
+</style>
+<header><span class="logo">/›</span><h1>抖音创作者 API</h1><small>SessionBox · 接口测试</small><span id="health">连接中</span></header>
+<main>
+<aside>
+  <h2>请求设置</h2>
+  <label id="auth" hidden>插件令牌<input type="password" autocomplete="off" id="token" placeholder="Bearer Token"></label>
+  <label>创作者中心标签页</label>
+  <div class="row"><select id="tab" aria-label="创作者中心标签页"><option value="">自动匹配唯一标签</option></select><button id="refresh">刷新</button></div>
+  <label>核对抖音号<input id="account" placeholder="选填，账号不符时停止"></label>
+  <hr>
+  <label>接口<select id="endpoint">
+    <option value="account">账号信息</option><option value="overview">数据概览</option><option value="trends">每日趋势</option>
+    <option value="benchmark">同类对比</option><option value="fans/profile">粉丝画像</option><option value="posts">作品列表</option>
+    <option value="posts/">作品详情</option><option value="posts/traffic">来源与搜索词</option><option value="posts/retention">分秒留存</option>
+    <option value="posts/audience">观众画像</option><option value="posts/keywords">评论热词</option>
+    <option value="collect">整批采集 · 复盘 v1</option>
+  </select></label>
+  <label id="period">统计周期<select id="days"><option value="7">近 7 天</option><option value="30">近 30 天</option></select></label>
+  <label id="range">作品范围<select id="all"><option value="false">最新一页</option><option value="true">全部作品</option></select></label>
+  <label id="item">作品 ID<input id="post" inputmode="numeric" placeholder="从作品列表中复制"></label>
+  <div id="batch"><div class="row">
+    <label>最新作品详情<input type="number" min="0" max="20" id="latest" value="2"></label>
+    <label>吸粉前列详情<input type="number" min="0" max="20" id="top" value="1"></label>
+  </div><small>包含近 7 天和 30 天、同类对比、粉丝画像和全部作品。详情按 ID 去重。</small></div>
+  <button id="run">发送请求</button>
+  <small>需要已登录的创作者中心标签页。采集时页面会自动切换，请等待完成。结果只保留在内存中。</small>
+</aside>
+<article>
+  <nav><h2>响应数据</h2><button id="copy" disabled>复制 JSON</button><button id="download" disabled>下载 JSON</button></nav>
+  <div class="path"><span id="method">GET</span><code id="route"></code></div>
+  <pre id="output">选择接口并发送请求，响应将在这里显示。</pre>
+  <footer><span id="state" role="status">等待请求</span><small id="time"></small></footer>
+</article>
+</main>
+<script type="module" src="./demo.js"></script>
+</html>

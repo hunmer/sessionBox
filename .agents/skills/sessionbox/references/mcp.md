@@ -50,6 +50,31 @@ browser_space {"op":"finish","space":"s1"}
 
 独立浏览时，用 `browser_space {"op":"create","title":"资料核对","url":"https://example.org"}` 替代前两步。先核对操作结果，按用户意图保留或清理。
 
+## 调试工具
+
+沿用同一连接的 `space`，仅在需要时开启。三个工具都支持 `offset` 从 0 分页和 `limit`（默认 20，上限 100）。
+
+- `browser_network` 在操作前 `start`。用 `list` 查看请求，可传 `filter`。按 `requestId` 调 `detail` 查看发起栈，完成后用 `body` 读取响应。用 `console`、`websocket` 查日志和帧。`stop` 停止记录，`clear` 清空。响应、日志、帧和变量可能含隐私，按需读取。
+- `browser_source` 用 `list` 列脚本，`search` 传字面量 `query`，可加 URL 片段 `filter` 或 `scriptId`。按返回的 `nextOffset` 继续，有 `moreInScript` 时用其中的 `scriptId` 和 `offset` 补查。用 `read` 传 `scriptId`、起始 `line`、`column` 和行数 `limit`。行列从 1 开始。
+- `browser_debugger` 用 `set` 传当前 `scriptId`、`line`、可选 `column` 和 `condition`，或 `xhr` 传 `url` 片段。用 `remove` 传 `breakpointId`。刷新后重新定位脚本和行断点。
+- 页面操作提示 `JavaScript paused` 时，已派发的动作可能生效。用 `status` 查栈，`variables` 按从 0 开始的 `frame` 和 `scope` 取值。`pause`、`stepInto`、`stepOver`、`stepOut` 后用 `status` 确认暂停位置。`resume` 恢复后重新读取页面。用 `close` 结束整个调试和采集。交接或结束任务也会清理。
+
+分析压缩 JS 时，`browser_network start` 可传 `asyncStacks:true`。`browser_debugger listeners` 传 CSS `selector` 查询事件位置。`browser_source read` 可直接传 `requestId` 和从 0 开始的 `frame` 定位请求来源。要读格式化脚本，给 `read`、指定 `scriptId` 的 `search` 和对应的断点 `set` 一致传入 `formatted:true`。
+
+## 脚本录制
+
+使用 `browser_script`，用 `params` 传 JSON 参数，不要把凭据、用户输入拼进脚本。按需用 `snapshot` 和 `diff` 对比操作前后 DOM。示例按实际页面和 ID 替换。
+
+```text
+browser_script {"space":"s1","op":"execute","code":"return document.querySelectorAll(params.css).length","params":{"css":"a"},"verify":"result > 0"}
+browser_script {"space":"s1","op":"save","title":"统计页面元素"}
+browser_script {"space":"s1","op":"list"}
+browser_script {"space":"s1","op":"get","id":"录制 ID"}
+browser_script {"space":"s1","op":"run","id":"录制 ID","params":{"css":"button"}}
+```
+
+代码为异步函数体，显式返回 JSON 结果。`verify` 表达式可用 `result`、`params` 和 DOM。检查 `success` 及 `verified`，后者为 `null` 表示未校验。失败或超时后先核对页面，禁止盲目重试。`save` 在同一任务中保存最近一次成功的 `execute`，不重放。仅保存代码、校验表达式、参数名等录制信息。复用时先按同源站点 `list`、`get` 核对，再按原键名传参 `run`。回放只接受已启用的同源脚本。
+
 ## 已连接旧版 SSE 时
 
 `/sse` 兼容入口还提供工作区、分组、页面、标签、容器、书签和代理查询，以及标签导航、窗口管理和截图。按需查看具体工具的输入定义。仅在已接管的同一连接内使用 `execute_js`、`cdp_command`。可用标准动作时优先 `browser_page`，直接调用 DOM 的 `click()` 不显示鼠标轨迹。
