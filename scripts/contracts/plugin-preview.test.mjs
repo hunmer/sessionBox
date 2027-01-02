@@ -3,8 +3,8 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { load } from './load.mjs'
 
-test('九个 API 插件默认打开调试窗口，抖音保留工作台', () => {
-  for (const name of ['jimeng','liblib','l0veyou','chatglm','dola','gemini','doubao','qianwen','midjourney','douyin-creator']) {
+test('API 插件默认打开调试窗口，抖音创作者保留工作台', () => {
+  for (const name of ['bilibili','jimeng','liblib','l0veyou','chatglm','dola','gemini','doubao','qianwen','midjourney','douyin','douyin-creator']) {
     const { defaultBehavior } = JSON.parse(readFileSync(new URL('../../resources/plugins/' + name + '-api/info.json', import.meta.url)))
     assert.equal(defaultBehavior.type, name === 'douyin-creator' ? 'browserWindow' : 'httpDebug', name)
   }
@@ -99,4 +99,40 @@ test('图片回退只读已注册的图片路由，携带当前账号且不取�
   await assert.rejects(async () => read('a','../other'))
   assert.deepEqual([...(await read('a','job')).bytes], [1])
   assert.deepEqual(calls, [['http://127.0.0.1:19100/api/image/file/job/0?preview=1','a']])
+})
+
+test('抖音所有业务参数都有可直接发送的默认值，账号沿用当前选择', async () => {
+  const { createRequire } = await import('node:module')
+  const plugin = createRequire(import.meta.url)('../../resources/plugins/douyin-api/main.js')
+  let routes
+  plugin.activate({ http: { mount(factory) { routes = factory({}) } } })
+  const { initialValues, buildRequest } = load('src/lib/http-form.ts')
+  const sample = routes['GET /v1/detail'].params.find(p => p.name === 'aweme_id').default
+  assert.match(sample, /^\d{19}$/)
+  for (const [key, { params }] of Object.entries(routes)) {
+    const [method, path] = key.split(' ')
+    const values = initialValues(params)
+    for (const [i, field] of params.entries()) {
+      if (field.name === 'x-session-page') values[i] = 'selected-page'
+      else assert.ok(values[i] !== '' && values[i] != null, key + ' ' + field.name)
+      if (field.name === 'sec_user_id') assert.equal(values[i], 'self')
+    }
+    const request = await buildRequest(method, path, params, values)
+    if (method === 'POST') {
+      assert.equal(request.headers['x-session-page'], 'selected-page')
+      assert.deepEqual(JSON.parse(request.body), path.endsWith('/cancel') ? { aweme_ids: [sample] } : { aweme_id: sample })
+    }
+  }
+})
+
+test('预览保留完整 JSON 树和媒体，非 JSON 及事件流沿用原预览', () => {
+  const { parsePreview } = load('src/lib/http-preview.ts')
+  for (const item of [{ data: [{ video_url: 'https://cdn.test/v' }] }, [1, false, null], null, false, 0, '文字']) {
+    const result = parsePreview(JSON.stringify(item), 'application/json', '/')
+    assert.deepEqual(result.json, item)
+    if (item?.data) assert.equal(result.media[0].kind, 'video')
+  }
+  assert.equal(parsePreview('{"a":1}', 'text/plain', '/').json.a, 1)
+  assert.equal(parsePreview('{', 'application/json', '/').json, undefined)
+  assert.equal(parsePreview('data: {"x":1}\n\n', 'text/event-stream', '/').json, undefined)
 })

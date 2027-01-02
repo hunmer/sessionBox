@@ -13,7 +13,7 @@ test('内置 Node 插件只注册路由，重复注册、停用与重新启用�
     './session-service': { startSessionApiServer() {}, stopSessionApiServer() { stops++ } }
   })
   const require = createRequire(import.meta.url)
-  const plugins = ['chatglm', 'dola', 'douyin-creator', 'gemini', 'jimeng', 'l0veyou', 'liblib', 'midjourney']
+  const plugins = ['bilibili', 'chatglm', 'dola', 'douyin', 'douyin-creator', 'gemini', 'jimeng', 'l0veyou', 'liblib', 'midjourney']
   for (const name of plugins) {
     const plugin = require('../../resources/plugins/' + name + '-api/main.js')
     const { context, cleanupEvents } = createPluginContext({ id: 'sessionbox.' + name + '-api' })
@@ -182,4 +182,86 @@ test('动态下拉仅列出站点页面，并按所选账号读取当前插件�
   assert.match(models[0].label, /绘图/)
   pluginGateway.unregister(pluginId)
   await assert.rejects(get('model'))
+})
+
+test('全部内置 Node 插件的调试表单使用默认值即可组装请求', async () => {
+  const { debugValues, buildRequest } = load('src/lib/http-form.ts')
+  const require = createRequire(import.meta.url)
+  for (const name of ['bilibili', 'chatglm', 'dola', 'douyin', 'douyin-creator', 'gemini', 'jimeng', 'l0veyou', 'liblib', 'midjourney']) {
+    const plugin = require('../../resources/plugins/' + name + '-api/main.js')
+    let routes
+    plugin.activate({ http: { mount(factory) { routes = factory({}) } } })
+    for (const [route, { params }] of Object.entries(routes)) {
+      const [method, path] = route.split(' ')
+      const values = debugValues(params, route)
+      params.forEach((field, i) => {
+        if (field.options?.source === 'pages' || field.name === 'tabId') values[i] = 'current'
+        if (field.options?.path === '/v1/folders') values[i] = '56'
+        if (field.options?.path === '/v1/analytics/archives') values[i] = 'BV1xx411c7mD'
+        if (field.name === 'Authorization') assert.equal(values[i], '')
+        if (field.name === 'messages') assert.ok(values[i][0].content)
+        if (field.type === 'file') assert.ok(values[i] instanceof File && values[i].size > 0)
+      })
+      const request = await buildRequest(method, path, params, values)
+      assert.ok(!request.path.includes('/:'), name + ' ' + route)
+      if (name === 'midjourney' && method === 'POST') {
+        const { submission, uploadInput } = await import('../../resources/plugins/midjourney-api/service/parameters.mjs')
+        const data = JSON.parse(request.body)
+        if (path.endsWith('/uploads')) uploadInput(data)
+        else submission(data, path.endsWith('/edits'))
+      }
+    }
+  }
+})
+
+test('调试默认值保留显式零值和动态选项，不复用敏感示例或修改原声明', () => {
+  const { debugValues } = load('src/lib/http-form.ts')
+  const fields = [
+    { name: 'stream', type: 'boolean', default: false, example: true },
+    { name: 'n', type: 'integer', default: 0, example: 2 },
+    { name: 'prompt', type: 'string', example: '示例提示词' },
+    { name: 'Authorization', type: 'string', in: 'header', example: 'secret' },
+    { name: 'cookies', type: 'string', required: true, example: 'secret' },
+    { name: 'model', type: 'string', options: { source: 'route', path: '/v1/models' } },
+    { name: 'messages', type: 'array', example: [{ role: 'user', content: '你好' }] }
+  ]
+  const values = debugValues(fields, 'POST /v1/chat/completions')
+  assert.deepEqual(values.slice(0,6), [false, 0, '示例提示词', '', '', ''])
+  values[6][0].content = '修改'
+  assert.equal(fields[6].example[0].content, '你好')
+  assert.equal(debugValues([{name:'prompt',required:true,type:'string'}], 'POST /v1/images/generations')[0].length > 0, true)
+})
+
+test('调试请求使用本账号上次成功响应中的任务、文件和作品编号', () => {
+  const { debugValues, rememberResult } = load('src/lib/http-form.ts')
+  const recent = {}
+  const value = (route, name = 'id') => debugValues([{name, type:'string', required:true}], route, recent)[0]
+  rememberResult(recent, 'POST /v1/images/generations', { id: 'job1' })
+  assert.equal(value('POST /v1/images/edits','job_id'), 'job1')
+  assert.equal(value('GET /v1/images/jobs/:id'), 'job1')
+  rememberResult(recent, 'GET /v1/posts', { posts: [{ id: '7665364150679587323' }] })
+  assert.equal(value('GET /v1/posts/:id/traffic'), '7665364150679587323')
+  rememberResult(recent, 'POST /v1/files', { id: 'file1', uri: 'assets/file1' })
+  assert.equal(value('POST /v1/chat/completions/with-file', 'file_id'), 'file1')
+  assert.equal(value('GET /v1/files/download', 'uri'), 'assets/file1')
+  rememberResult(recent, 'POST /v1/videos/generations', { dola: { conversation_id: 'conv' } })
+  assert.equal(value('GET /v1/videos/status', 'conversation_id'), 'conv')
+})
+
+test('豆包导入表单仅使用独立测试标记，千问对话和文件上传能组装请求', async () => {
+  const { debugValues, buildRequest } = load('src/lib/http-form.ts')
+  const { messages } = createRequire(import.meta.url)('../../resources/plugins/_shared/http-forms.cjs')
+  const fields = [{ name: 'cookies', type: 'string', required: true }, { name: 'Authorization', in: 'header', type: 'string' }]
+  const path = '/admin/api/cookies/import'
+  const request = await buildRequest('POST', path, fields, debugValues(fields, 'POST ' + path))
+  assert.deepEqual(JSON.parse(request.body), { cookies: 'sessionbox_debug=1' })
+  assert.equal(request.headers.Authorization, undefined)
+  const chat = debugValues([messages, { name: 'model', type: 'string', default: 'qianwen' }], 'POST /v1/chat/completions')
+  assert.equal(chat[0][0].role, 'user')
+  assert.equal(chat[1], 'qianwen')
+  const file = [{ name: 'file', type: 'file', required: true }]
+  const result = await buildRequest('POST', '/v1/files', file, debugValues(file, 'POST /v1/files'))
+  const form = await new Response(result.body, { headers: result.headers }).formData()
+  assert.equal(form.get('file').name, 'sample.png')
+  assert.equal(form.get('file').type, 'image/png')
 })

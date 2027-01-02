@@ -1,0 +1,10 @@
+{
+  "id": "sessionbox.bilibili-api",
+  "name": "哔哩哔哩 API",
+  "version": "0.2.0",
+  "description": "查询创作中心概览、周月报、稿件和粉丝分析、专栏及收益数据，管理收藏夹，查询关注、投稿与视频播放地址。",
+  "author": { "name": "SessionBox" },
+  "tags": ["Bilibili", "B站", "API", "收藏", "创作中心", "数据分析"],
+  "hasView": false,
+  "defaultBehavior": { "type": "httpDebug" }
+}

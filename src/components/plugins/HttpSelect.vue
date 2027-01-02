@@ -28,9 +28,10 @@ async function refresh() {
     })
     if (request !== sequence) return
     options.value = rows
-    if (value.value && !rows.some(item => item.value === value.value)) {
-      value.value = ''
-      error.value = '原选项已不可用，请重新选择'
+    if (!rows.some(item => item.value === value.value)) {
+      const previous = value.value
+      value.value = rows[0]?.value || ''
+      if (previous && !value.value) error.value = '原选项已不可用，请重新选择'
     }
   } catch (e) {
     if (request === sequence) error.value = String(e).split('Error: ').pop() || '加载失败'

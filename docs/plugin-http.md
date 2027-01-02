@@ -21,7 +21,11 @@ module.exports = {
 }
 ```
 
-打开「插件管理 → HTTP 调试」，选择接口后点击「填入示例」再发送。示例请求为 `GET /items/demo?limit=5`。默认值在选中接口时加载。表单校验仅作用于调试窗口，业务处理函数仍需校验外部请求。
+打开「插件管理 → HTTP 调试」，选择接口后即可发送。上例默认请求为 `GET /items/demo?limit=20`，点击「填入示例」后为 `GET /items/demo?limit=5`。表单校验仅作用于调试窗口，业务处理函数仍需校验外部请求。
+
+调试表单先使用插件声明的默认值，再使用示例和通用测试值。必填图片或文件可直接使用内置的 512×512 测试图，也可换成自己的文件。动态选项加载后优先保留可用值，否则选中第一项。发送前请核对账号、模型及写操作的目标。
+
+任务、作品和文件编号优先复用当前窗口、当前账号成功请求返回的编号。没有记录时会标出示例值，查询实际数据需先取得有效编号。登录令牌需自行填写。豆包 Cookie 导入预填独立测试标记，发送会写入该标记并刷新页面。
 
 批量注册时，`context.http.mount(config => routes)` 的路由表以 `'POST /items'` 等字符串为键，值可以是处理函数或 `{ handler, description, params, form }`。界面只接收可序列化的元数据，处理函数留在主进程。请勿在默认值或示例中放入真实凭据。
 
@@ -31,7 +35,7 @@ module.exports = {
 | `in` | `path`、`query`、`header`、`body`。省略时 GET 和 HEAD 使用查询参数，其他方法使用请求体 |
 | `type` | `string`、`number`、`integer`、`boolean`、`file`、`array`、`object` |
 | `required` | 必填标记。路径参数始终必填 |
-| `default`、`example` | 按声明的类型提供值，示例仅在点击按钮时载入 |
+| `default`、`example` | 按声明的类型提供值。默认优先使用 default，点击「填入示例」优先使用 example |
 | `enum`、`min`、`max` | 下拉选项、数字上下限 |
 | `items`、`fields` | 数组元素类型和对象子字段列表。聊天消息示例见 `resources/plugins/_shared/http-forms.cjs` |
 
@@ -147,7 +151,7 @@ form: {
 
 ## 预览和账号信息
 
-- 调试窗口提供预览、响应体和响应头。支持 Markdown、OpenAI 对话及 `text/event-stream` 中的文本、`delta.content` 和 `delta.reasoning_content`。
+- 调试窗口以可展开的树展示 JSON，响应头按键和值分两列展示。支持 Markdown、OpenAI 对话及 `text/event-stream` 中的文本、`delta.content` 和 `delta.reasoning_content`。
 - 媒体支持图片、视频、音频的直接二进制响应、HTTP(S) 地址、媒体 Data URL 和图片 `b64_json`。单次二进制响应上限为 64 MB，文本超过 16 MB 会截断。大型视频建议返回 URL。
 - 图片直链依赖站点登录态时，可在路由元数据的 `imageRoute` 指定已注册的 GET 路径，例如 `/v1/images/files/:id/:index`。图片加载失败时，宿主使用响应中的任务 ID、图片序号和当前账号请求预览。
 - 已注册 `GET /v1/sessionbox/account` 的插件在选择账号、手动刷新以及 POST 成功后更新账号信息。支持 `credit.totalCredit`、`power.usable`、`power.total`、`balance`、`member.level`、`member.effective` 和并发数。未提供的字段不展示。

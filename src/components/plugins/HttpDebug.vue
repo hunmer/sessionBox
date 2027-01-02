@@ -9,7 +9,7 @@ import HttpAccountDetails from './HttpAccountDetails.vue'
 import PluginAccount from './PluginAccount.vue'
 import HttpSelect from './HttpSelect.vue'
 import HttpField from './HttpField.vue'
-import { buildRequest, initialValues, locationOf } from '@/lib/http-form'
+import { buildRequest, debugValues, initialValues, locationOf, rememberResult, sampleReference } from '@/lib/http-form'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { ChevronDown, Copy, Download, RefreshCw, Send, Sparkles } from 'lucide-vue-next'
@@ -103,6 +103,7 @@ const groups = computed(() => form.value?.groups.map(group => ({
   ...group, indices: group.fields.map(name => fields.value.findIndex(f => f.name === name)).filter(i => i >= 0)
 })))
 const values = ref<any[]>([])
+let recent: Record<string, string> = {}
 const current = ref<PluginAccountState | null>()
 const account = computed(() => current.value?.value || values.value[fields.value.findIndex(f => f.options?.source === 'pages')] || '')
 function managed(field: HttpParam) {
@@ -114,6 +115,12 @@ const requestValues = computed(() => {
 })
 function changeAccount(state: PluginAccountState | null) {
   if (current.value?.value !== state?.value) {
+    if (current.value !== undefined) {
+      const previous = new Set(Object.values(recent))
+      recent = {}
+      const defaults = debugValues(fields.value, selected.value)
+      values.value = values.value.map((value, i) => previous.has(value) && sampleReference(fields.value[i].name, defaults[i]) ? defaults[i] : value)
+    }
     if (pending.value) void api.httpCancel()
     clearResponse()
     sentPath.value = ''
@@ -159,7 +166,7 @@ const revision = ref(0)
 const sentPath = ref('')
 
 function reset(example = false) {
-  const next = initialValues(fields.value, example)
+  const next = debugValues(fields.value, selected.value, recent, example)
   if (example) fields.value.forEach((field, i) => {
     if (field.options || field.name.toLowerCase() === 'authorization') next[i] = values.value[i]
   })
@@ -207,6 +214,7 @@ async function toggleMode() {
 }
 
 function switchPlugin() {
+  recent = {}
   selected.value = ''
   current.value = undefined
   select(forms.value[0] || plugin.value?.routes[0], !!forms.value.length)
@@ -226,7 +234,7 @@ async function refresh() {
       const key = (field: HttpParam) => locationOf(method.value, field) + ':' + field.name
       if (previousFields.length !== fields.value.length || fields.value.some((field, i) => key(field) !== key(previousFields[i]))) {
         const saved = new Map(previousFields.map((field, i) => [key(field), values.value[i]]))
-        const defaults = initialValues(fields.value)
+        const defaults = debugValues(fields.value, selected.value, recent)
         values.value = fields.value.map((field, i) => saved.has(key(field)) ? saved.get(key(field)) : defaults[i])
       }
     }
@@ -312,6 +320,9 @@ async function run(action?: FormAction) {
       : result
     if (seq !== requestId.value) return
     response.value = final
+    if (final.status < 400 && !pageAction && final.text) {
+      try { rememberResult(recent, selected.value, JSON.parse(final.text)) } catch { /* 非 JSON 响应 */ }
+    }
     if (final.status < 400 && verb === 'POST' && !pageAction) accountRevision.value++
   } catch (e) {
     if (seq !== requestId.value) return
@@ -478,6 +489,12 @@ onUnmounted(() => { unsubscribe?.(); stopStream(); clearTimeout(noticeTimer); ca
               <HttpSelect v-if="field.options && !managed(field)" v-model="values[i]" :plugin-id="id" :route="selected" :field="field"
                 :page="field.options.source === 'route' ? account : undefined" :authorization="authorization" :revision="optionsRevision" />
               <HttpField v-else-if="!managed(field)" v-model="values[i]" :name="field.name" :field="field" />
+              <p v-if="sampleReference(field.name, values[i])" class="mt-1 text-[11px] text-muted-foreground">
+                当前是示例值。请先查询列表、上传文件或创建任务，再切回此接口，或填入真实值。
+              </p>
+              <p v-if="field.name === 'cookies' && values[i] === 'sessionbox_debug=1'" class="mt-1 text-[11px] text-muted-foreground">
+                发送后会写入测试 Cookie 并刷新页面。该值不含登录信息。
+              </p>
               <div v-if="field.default != null || field.min != null || field.max != null" class="mt-1 flex gap-3 text-[11px] text-muted-foreground">
                 <span v-if="field.default != null">默认 {{ Array.isArray(field.default) ? field.default.join('、') : field.default }}</span>
                 <span v-if="field.min != null">最小 {{ field.min }}</span>

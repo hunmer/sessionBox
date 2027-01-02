@@ -27,6 +27,7 @@ export function parsePreview(text: string, mime: string, path: string, pending =
   const hint = path.match(/\/(image|video|audio)s?\//)?.[1] as Kind | undefined
   let markdown = ''
   let reasoning = ''
+  let json: string | number | boolean | unknown[] | Record<string, unknown> | null | undefined
   function add(value: unknown, kind?: Kind, job?: string, index?: number) {
     if (typeof value !== 'string' || seen.has(value) || media.length >= 64) return
     if (!/^https?:\/\//i.test(value) && !/^data:(image\/(png|jpeg|webp|gif|avif)|audio\/[\w.+-]+|video\/[\w.+-]+);base64,/i.test(value)) return
@@ -71,8 +72,8 @@ export function parsePreview(text: string, mime: string, path: string, pending =
   } else {
     try {
       const payload = JSON.parse(text)
-      if (typeof payload === 'string') markdown = payload
-      else read(payload)
+      json = payload
+      read(payload)
     } catch {
       if (!/text\/html/i.test(mime)) markdown = text
     }
@@ -82,5 +83,5 @@ export function parsePreview(text: string, mime: string, path: string, pending =
     add(url, /video|视频/i.test(label) ? 'video' : /audio|音频/i.test(label) ? 'audio' : 'image')
     return ''
   })
-  return { markdown, reasoning, media }
+  return { markdown, reasoning, media, json }
 }

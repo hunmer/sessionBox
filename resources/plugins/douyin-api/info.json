@@ -1,0 +1,10 @@
+{
+  "id": "sessionbox.douyin-api",
+  "name": "抖音 API",
+  "version": "0.1.0",
+  "description": "读取抖音个人账号的收藏、喜欢、观看历史、稍后再看、关注和作品，解析作品链接，支持点赞、取消点赞和取消收藏。",
+  "author": { "name": "SessionBox" },
+  "tags": ["抖音", "API", "收藏"],
+  "hasView": false,
+  "defaultBehavior": { "type": "httpDebug" }
+}

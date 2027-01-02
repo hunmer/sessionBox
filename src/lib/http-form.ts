@@ -14,6 +14,81 @@ export function initialValues(params: HttpParam[], example = false) {
   return params.map(field => initialValue(field, example))
 }
 
+// 调试专用的 512×512 双色棋盘 PNG，无需读取个人文件或访问图床。
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQMAAADOtka5AAAABlBMVEVAa5j21ZZoQzT9AAAAlklEQVR42u3QIQ4AAAgDMf7/afA4Mklnl1Rc1VqvXX8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/ANEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACkgCYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSQDQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhMFx9w7LZGvMfAAAAAElFTkSuQmCC'
+const image = 'data:image/png;base64,' + png
+const samples: Record<string, string | number> = {
+  prompt: '清晨湖畔的松林，薄雾与日光', input: '你好，世界', js: 'document.title',
+  size: '1024x1024', ratio: '16:9', n: 1, style: 'none', scene: 'none',
+  stylize: 100, chaos: 0, weird: 0, stop: 100, quality: 1,
+  temperature: 0.7, max_tokens: 512, filename: 'sample.png', content_base64: png,
+  negative_prompt: '模糊，低清晰度'
+}
+const sampleIds: Record<string, string> = {
+  post: '7665364150679587323', file: '0000000000000000', conversation: '0000000000000000000',
+  job: '00000000-0000-4000-8000-000000000000', uri: 'sample.png'
+}
+
+export function sampleReference(name: string, value: unknown) {
+  return ['id', 'job_id', 'conversation_id', 'file_id', 'uri'].includes(name) &&
+    typeof value === 'string' && Object.values(sampleIds).includes(value)
+}
+
+// 只在当前调试窗口和当前账号中复用成功响应的标识，不保存响应正文。
+export function rememberResult(recent: Record<string, string>, route: string, data: any) {
+  if (!data || typeof data !== 'object') return
+  function save(name: string, value: unknown) {
+    if ((typeof value === 'string' && value) || Number.isSafeInteger(value)) recent[name] = String(value)
+  }
+  if (route === 'GET /v1/posts') save('post', data.posts?.[0]?.id)
+  if (route === 'POST /v1/collect') save('collection', data.id)
+  if (route === 'POST /v1/files') {
+    save('file', data.id)
+    save('uri', data.uri)
+  }
+  if (route === 'GET /v1/tasks') save('task', data.data?.[0]?.id)
+  if (route === 'GET /v1/images/history') save('job', data.data?.[0]?.id)
+  if (route.startsWith('POST /v1/images/')) save('job', data.id)
+  if (route === 'POST /v1/videos/generations') save('conversation', data.dola?.conversation_id)
+  save('task', data.history_id ?? data.task_id)
+  save('file', data.data?.[0]?.url?.match?.(/\/v1\/files\/([a-f0-9]+)$/)?.[1])
+}
+
+// 测试值仅用于调试表单，不改变插件的 API 默认行为。
+export function debugValues(params: HttpParam[], route: string, recent: Record<string, string> = {}, example = false): any[] {
+  const resource = route.includes('/posts/') ? 'post' : route.includes('/images/') ? 'job'
+    : route.includes('/files/') ? 'file' : route.includes('/jobs/') ? 'collection' : 'task'
+  const references: Record<string, string> = {
+    id: resource, job_id: 'job', conversation_id: 'conversation', file_id: 'file', uri: 'uri'
+  }
+  return params.map(field => {
+    const { name, type } = field
+    if (route === 'POST /admin/api/cookies/import' && name === 'cookies') return 'sessionbox_debug=1'
+    if (/authorization|cookie|token$|password|secret|api[_-]?key/i.test(name)) return ''
+    if (field.options) return initialValue(field)
+    if (field.default != null || field.example != null) return initialValue(field, example || field.default == null)
+    if (type === 'object') {
+      const children = field.fields || []
+      const values = debugValues(children, route, recent, example)
+      return Object.fromEntries(children.map((child, i) => [child.name, values[i]]))
+    }
+    if (field.enum?.length) return field.enum[0]
+    if (field.required || field.in === 'path') {
+      if (type === 'file') return new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'sample.png', { type: 'image/png' })
+      if (name === 'image') return image
+      if (name === 'images') return [image]
+      const ref = references[name]
+      if (type === 'string' && Object.hasOwn(references, name)) return recent[ref] || sampleIds[ref] || sampleIds.job
+      if (type === 'array' && field.items) return debugValues([{ ...field.items, name: 'item', required: true }], route, recent, example)
+      if (type === 'boolean') return false
+      if (type === 'number' || type === 'integer') return field.min ?? Math.min(1, field.max ?? 1)
+    }
+    if (name === 'prompt' && route.includes('/edits') && !field.required) return ''
+    if (Object.hasOwn(samples, name)) return samples[name]
+    return type === 'string' && (field.required || field.in === 'path') ? '测试' : initialValue(field)
+  })
+}
+
 function parse(field: HttpField, value: any, name: string): any {
   if (field.type === 'object') {
     const entries = (field.fields || []).map(f => [f.name, parse(f, value?.[f.name], name + '.' + f.name)])
